@@ -213,8 +213,8 @@
       visibility: hidden !important;
     }
 
-    .qr-poster-print-art,
-    .qr-poster-print-art * {
+    html.qr-print-authorized .qr-poster-print-art,
+    html.qr-print-authorized .qr-poster-print-art * {
       visibility: visible !important;
     }
 

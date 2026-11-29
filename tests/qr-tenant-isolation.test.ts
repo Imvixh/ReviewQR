@@ -42,6 +42,7 @@ interface QrRow {
   preset: string;
   geometry: 'classic' | 'rounded' | 'dots' | 'premium-eye';
   center_emblem: 'google-g' | 'business-logo';
+  destination_mode?: 'direct' | 'guided';
   status: 'draft' | 'active' | 'archived';
   created_at: string;
   updated_at: string;
@@ -102,6 +103,28 @@ function createSupabaseMock() {
   ];
   const queryLog: Array<{ table: string; filters: Array<[string, string]>; action: string }> = [];
   const rpc = vi.fn(async (name: string, args: Record<string, string>) => {
+    if (name === 'create_qr_code_with_subscription_quota') {
+      const created: QrRow = {
+        id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        business_id: args.p_business_id,
+        owner_id: 'owner-1',
+        token: args.p_token,
+        placement_name: args.p_placement_name,
+        headline: args.p_headline,
+        tagline: args.p_tagline,
+        supporting_text: args.p_supporting_text,
+        accent_color: args.p_accent_color,
+        preset: args.p_preset,
+        geometry: args.p_geometry as QrRow['geometry'],
+        center_emblem: args.p_center_emblem as QrRow['center_emblem'],
+        destination_mode: args.p_destination_mode as 'direct' | 'guided',
+        status: 'active',
+        created_at: '2026-01-02T00:00:00.000Z',
+        updated_at: '2026-01-02T00:00:00.000Z',
+      };
+      qrRows.push(created);
+      return { data: created, error: null };
+    }
     if (name === 'get_public_qr_by_token') {
       return {
         data: args.p_token === ownerToken
@@ -293,6 +316,53 @@ describe('QR tenant isolation and public token flow', () => {
     expect(inserted?.owner_id).toBe('owner-1');
     expect(inserted?.business_id).toBe(ownerBusinessId);
     expect(result.qr.publicToken).toBeTruthy();
+  });
+
+  it('returns a quota error without creating a QR when the database denies the final creation', async () => {
+    mock.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'QR_QUOTA_EXCEEDED' },
+    } as never);
+
+    const before = mock.qrRows.length;
+    const response = await createQr(qrRequest({
+      placementName: 'Lobby',
+      headline: 'Share your experience',
+      tagline: 'Tell us how we did',
+      supportingText: '',
+      accentColor: '#1A73E8',
+      preset: 'google-classic',
+      geometry: 'rounded',
+      centerEmblem: 'google-g',
+    }));
+    const result = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(result.code).toBe('QR_QUOTA_EXCEEDED');
+    expect(mock.qrRows).toHaveLength(before);
+  });
+
+  it('preserves the direct-mode migration requirement instead of silently saving as guided', async () => {
+    mock.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'QR_DESTINATION_MODE_MIGRATION_REQUIRED' },
+    } as never);
+
+    const response = await createQr(qrRequest({
+      placementName: 'Lobby',
+      headline: 'Share your experience',
+      tagline: 'Tell us how we did',
+      supportingText: '',
+      accentColor: '#1A73E8',
+      preset: 'google-classic',
+      geometry: 'rounded',
+      centerEmblem: 'google-g',
+      destinationMode: 'direct',
+    }));
+    const result = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(result.code).toBe('QR_DESTINATION_MODE_MIGRATION_REQUIRED');
   });
 
   it('returns not found and leaves another owner QR unchanged on read, update, and delete', async () => {

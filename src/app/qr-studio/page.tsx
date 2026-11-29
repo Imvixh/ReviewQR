@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { getStoredOrg, getStoredQRCodes, saveQRCode, setStoredOrg } from '@/lib/data-store';
 import { Organization, QRCode } from '@/lib/types';
@@ -22,6 +23,7 @@ import {
   resolveBusinessCategory,
 } from '@/lib/business-category';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
+import { createClient as createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
   canOpenQrStudioStep,
   isBrandingStepReady,
@@ -31,6 +33,16 @@ import {
   type QrStudioStep,
   type QrStudioStepSignatures,
 } from '@/lib/qr-studio-steps';
+
+async function getSupabaseAuthorizationHeaders(): Promise<Record<string, string>> {
+  try {
+    const { data, error } = await createSupabaseBrowserClient().auth.getSession();
+    const token = !error ? data.session?.access_token : null;
+    return token ? { 'X-Supabase-Authorization': `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
 
 interface PosterPreset {
   id: string;
@@ -53,6 +65,31 @@ interface PosterPreset {
   subtitleHex: string;
 }
 
+type CashfreeBrowserCheckout = {
+  checkout: (options: { paymentSessionId: string }) => Promise<{ error?: { message?: string } } | void>;
+};
+
+declare global {
+  interface Window {
+    Cashfree?: (options: { mode: 'sandbox' }) => CashfreeBrowserCheckout;
+  }
+}
+
+function loadCashfreeCheckout(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('Checkout is unavailable in this browser.'));
+  if (window.Cashfree) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+    script.async = true;
+    script.onload = () => window.Cashfree
+      ? resolve()
+      : reject(new Error('Cashfree checkout did not initialize.'));
+    script.onerror = () => reject(new Error('Cashfree checkout could not be loaded.'));
+    document.head.appendChild(script);
+  });
+}
+
 export default function QRDesignStudioPage() {
   return (
     <Suspense fallback={<div className="min-h-screen bg-[#F8F9FF]" />}>
@@ -65,6 +102,7 @@ function QRDesignStudioInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const editQrId = searchParams.get('edit') || '';
+  const resumePendingDownloadDraft = searchParams.get('resumeDownload') === '1';
   const isEditMode = Boolean(editQrId);
   const isCreateMode = !isEditMode;
   const [activeTab, setActiveTab] = useState<QrStudioStep>('branding');
@@ -161,6 +199,24 @@ function QRDesignStudioInner() {
   const [viewMode, setViewMode] = useState<'front' | 'mockup' | 'mobile'>('front');
   const [zoomLevel, setZoomLevel] = useState(100);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [downloadGateOpen, setDownloadGateOpen] = useState(false);
+  const [subscriptionGateOnly, setSubscriptionGateOnly] = useState(false);
+  const [downloadGateMessage, setDownloadGateMessage] = useState('Sign in to download your QR poster.');
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendMessage, setResendMessage] = useState('');
+  const [checkoutPhone, setCheckoutPhone] = useState('');
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [checkoutStatus, setCheckoutStatus] = useState('');
+  const [adminTestCouponCode, setAdminTestCouponCode] = useState('');
+  const [hasActiveSubscription, setHasActiveSubscription] = useState(false);
   const [realQrDataUrl, setRealQrDataUrl] = useState<string>('');
   const [generatedQrTarget, setGeneratedQrTarget] = useState<string | null>(null);
   const [qrGenerationMessage, setQrGenerationMessage] = useState<string | null>(null);
@@ -173,7 +229,7 @@ function QRDesignStudioInner() {
   );
   const isDestinationSaved =
     Boolean(savedDestinationUrl) && savedDestinationUrl === googleReviewUrl.trim();
-  const canPreviewQr = destinationValidation.valid;
+  const canPreviewQr = destinationValidation.valid && hasActiveSubscription;
   const activeMapsSearchUrl = useMemo(() => {
     const name = businessName.trim();
     const loc = location.trim();
@@ -186,6 +242,26 @@ function QRDesignStudioInner() {
   const mapsSearchUrl = buildGoogleMapsSearchUrl(businessName, location) || activeMapsSearchUrl;
   const selectedQr = qrList.find((qr) => qr.id === selectedQrId);
   const selectedQrToken = selectedQr?.publicToken || '';
+
+  const refreshSubscriptionAccess = useCallback(async () => {
+    try {
+      const response = await fetch('/api/subscription/access', {
+        cache: 'no-store',
+        headers: await getSupabaseAuthorizationHeaders(),
+      });
+      const result = await response.json();
+      const active = response.ok && result.ok === true;
+      setHasActiveSubscription(active);
+      return { active, code: typeof result.code === 'string' ? result.code : '' };
+    } catch {
+      setHasActiveSubscription(false);
+      return { active: false, code: 'ACCESS_CHECK_UNAVAILABLE' };
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSubscriptionAccess();
+  }, [refreshSubscriptionAccess]);
 
   // Preset definitions matching Image 2
   const presets: PosterPreset[] = [
@@ -886,6 +962,83 @@ function QRDesignStudioInner() {
       });
     };
 
+    if (resumePendingDownloadDraft) {
+      let restoredPendingDraft = false;
+      try {
+        const rawDraft = sessionStorage.getItem('reviewqr.pending-download-design');
+        if (rawDraft) {
+          restoredPendingDraft = true;
+          const draft = JSON.parse(rawDraft) as Record<string, unknown>;
+          if (typeof draft.businessName === 'string') setBusinessName(draft.businessName);
+          if (typeof draft.category === 'string') setCategory(draft.category);
+          if (typeof draft.customCategory === 'string') setCustomCategory(draft.customCategory);
+          if (typeof draft.subcategory === 'string') setSubcategory(draft.subcategory);
+          if (typeof draft.location === 'string') setLocation(draft.location);
+          if (typeof draft.accentColor === 'string') setAccentColor(draft.accentColor);
+          if (typeof draft.logoUrl === 'string') setLogoUrl(draft.logoUrl);
+          if (typeof draft.thumbnailUrl === 'string') setThumbnailUrl(draft.thumbnailUrl);
+          if (typeof draft.placementTag === 'string') setPlacementTag(draft.placementTag);
+          if (typeof draft.googleReviewUrl === 'string') setGoogleReviewUrl(draft.googleReviewUrl);
+          if (typeof draft.savedDestinationUrl === 'string') setSavedDestinationUrl(draft.savedDestinationUrl);
+          if (draft.destinationMode === 'maps' || draft.destinationMode === 'paste') setDestinationMode(draft.destinationMode);
+          if (draft.qrMode === 'direct' || draft.qrMode === 'guided') setQrMode(draft.qrMode);
+          if (typeof draft.hasConfirmedDestination === 'boolean') setHasConfirmedDestination(draft.hasConfirmedDestination);
+          if (typeof draft.headline === 'string') setHeadline(draft.headline);
+          if (typeof draft.ctaText === 'string') setCtaText(draft.ctaText);
+          if (typeof draft.supportingText === 'string') setSupportingText(draft.supportingText);
+          if (typeof draft.selectedPreset === 'string') setSelectedPreset(draft.selectedPreset);
+          if (draft.qrStyle === 'standard' || draft.qrStyle === 'google-branded' || draft.qrStyle === 'print-friendly') setQrStyle(draft.qrStyle);
+          if (draft.geometry === 'classic' || draft.geometry === 'rounded' || draft.geometry === 'dots' || draft.geometry === 'premium-eye') setGeometry(draft.geometry);
+          if (draft.centerEmblem === 'none' || draft.centerEmblem === 'google-g' || draft.centerEmblem === 'business-logo') setCenterEmblem(draft.centerEmblem);
+          if (typeof draft.printSizeMm === 'number') setPrintSizeMm(draft.printSizeMm);
+          if (typeof draft.customColors === 'object' && draft.customColors !== null) setCustomColors(draft.customColors as typeof customColors);
+          if (typeof draft.zoomLevel === 'number') setZoomLevel(draft.zoomLevel);
+          if (draft.viewMode === 'front' || draft.viewMode === 'mockup' || draft.viewMode === 'mobile') setViewMode(draft.viewMode);
+          if (typeof draft.selectedQrId === 'string') setSelectedQrId(draft.selectedQrId);
+          if (typeof draft.selectedQrId === 'string' && draft.selectedQr && typeof draft.selectedQr === 'object') {
+            const qrReference = draft.selectedQr as { id?: unknown; publicToken?: unknown };
+            if (typeof qrReference.id === 'string' && typeof qrReference.publicToken === 'string') {
+              setQrList([{ id: qrReference.id, publicToken: qrReference.publicToken } as QRCode]);
+            }
+            setQrListFromServer(Boolean(draft.qrListFromServer));
+          }
+          if (typeof draft.activeTab === 'string' && QR_STUDIO_STEPS.includes(draft.activeTab as QrStudioStep)) setActiveTab(draft.activeTab as QrStudioStep);
+          if (draft.completedStepSignatures && typeof draft.completedStepSignatures === 'object') setCompletedStepSignatures(draft.completedStepSignatures as QrStudioStepSignatures);
+          const storedLogo = localStorage.getItem('reviewqr_guest_logo');
+          const storedThumb = localStorage.getItem('reviewqr_guest_thumb');
+          if (storedLogo?.startsWith('data:image/')) setLocalLogoDataUrl(storedLogo);
+          if (storedThumb?.startsWith('data:image/')) setLocalThumbDataUrl(storedThumb);
+          sessionStorage.removeItem('reviewqr.pending-download-design');
+        }
+      } catch {
+        setDestinationMessage({ type: 'error', text: 'The saved QR design could not be restored. Please check your inputs before downloading.' });
+      }
+      setIsLoadingDestination(false);
+      setActiveTab('copy');
+      router.replace(editQrId ? `/qr-studio?edit=${encodeURIComponent(editQrId)}` : '/qr-studio', { scroll: false });
+      if (restoredPendingDraft) {
+        void refreshSubscriptionAccess().then((access) => {
+          if (access.active) {
+            setSubscriptionGateOnly(false);
+            setDownloadGateOpen(false);
+            showToast('Your QR design is restored and ready to download.');
+          } else if (access.code === 'SUBSCRIPTION_REQUIRED') {
+            setSubscriptionGateOnly(true);
+            setDownloadGateMessage('Your QR design is restored. Choose a plan to continue to secure QR download.');
+            setDownloadGateOpen(true);
+          } else if (access.code === 'UNAUTHENTICATED') {
+            setSubscriptionGateOnly(false);
+            setAuthMode('login');
+            setDownloadGateMessage('Your QR design is restored. Sign in to continue to checkout and download.');
+            setDownloadGateOpen(true);
+          } else {
+            showToast('Your design is restored, but account access could not be verified. Try again shortly.');
+          }
+        });
+      }
+      return;
+    }
+
     // In create mode: reset all QR and business form fields to blank — clean fresh start on every visit
     if (isCreateMode) {
       setSelectedQrId('');
@@ -1062,14 +1215,16 @@ function QRDesignStudioInner() {
       cancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCreateMode, editQrId]);
+  }, [isCreateMode, editQrId, resumePendingDownloadDraft]);
 
   // Both the preview and exports use this resolved destination.
   useEffect(() => {
-    if (!destinationValidation.valid) {
+    if (!destinationValidation.valid || !hasActiveSubscription) {
       setRealQrDataUrl('');
       setGeneratedQrTarget(null);
-      setQrGenerationMessage(null);
+      setQrGenerationMessage(destinationValidation.valid
+        ? 'The scannable QR is hidden until an active subscription is verified.'
+        : null);
       return;
     }
 
@@ -1136,6 +1291,7 @@ function QRDesignStudioInner() {
   }, [
     destinationValidation,
     canPreviewQr,
+    hasActiveSubscription,
     customColors.qrColor,
     currentPresetData.finderColor,
     qrStyle,
@@ -1793,9 +1949,30 @@ function QRDesignStudioInner() {
     }
   };
 
-  const handleDownloadPNG = () => {
-    if (!destinationValidation.valid || !realQrDataUrl || !generatedQrTarget) {
+  const ensureSubscriptionAccessForExport = async (action: 'download' | 'print') => {
+    const result = await refreshSubscriptionAccess();
+    if (result.active) return true;
+    if (result.code === 'UNAUTHENTICATED' || result.code === 'SUBSCRIPTION_REQUIRED') {
+      setSubscriptionGateOnly(result.code === 'SUBSCRIPTION_REQUIRED');
+      setAuthMode('login');
+      setDownloadGateMessage(result.code === 'UNAUTHENTICATED'
+        ? `Sign in or create an account to ${action} this QR poster. Your design will stay here.`
+        : 'An active subscription is required to reveal and download the scannable QR.');
+      setDownloadGateOpen(true);
+    } else {
+      showToast('Subscription access could not be verified. Please try again shortly.');
+    }
+    return false;
+  };
+
+  const handleDownloadPNG = async () => {
+    if (!destinationValidation.valid) {
       showToast('Enter a valid destination before exporting the poster.');
+      return;
+    }
+    if (!await ensureSubscriptionAccessForExport('download')) return;
+    if (!realQrDataUrl || !generatedQrTarget) {
+      showToast('The verified QR preview is loading. Try again in a moment.');
       return;
     }
     const qrTarget = generatedQrTarget;
@@ -2023,14 +2200,33 @@ function QRDesignStudioInner() {
                 form.set('qrToken', selectedQrToken);
               }
 
-              const prepareResponse = await fetch('/api/qr-downloads', { method: 'POST', body: form });
+              const accessHeaders = await getSupabaseAuthorizationHeaders();
+              const prepareResponse = await fetch('/api/qr-downloads', {
+                method: 'POST',
+                headers: accessHeaders,
+                body: form,
+              });
               const prepared = await prepareResponse.json();
               if (!prepareResponse.ok || !prepared.ok || !prepared.id || !prepared.deliveryToken) {
-                throw new Error('Download tracking could not be prepared.');
+                if (prepared.code === 'UNAUTHENTICATED') {
+                  setSubscriptionGateOnly(false);
+                  setDownloadGateMessage('Sign in or create an account to download this QR poster. Your design will stay here.');
+                  setDownloadGateOpen(true);
+                  return;
+                }
+                if (prepared.code === 'SUBSCRIPTION_REQUIRED') {
+                  setSubscriptionGateOnly(true);
+                  setDownloadGateMessage('An active subscription is required to download QR posters.');
+                  setDownloadGateOpen(true);
+                  return;
+                }
+                throw new Error(prepared.code === 'ENTITLEMENT_UNAVAILABLE'
+                  ? 'Subscription access could not be verified. Please try again shortly.'
+                  : 'Download tracking could not be prepared.');
               }
 
               const fileResponse = await fetch(`/api/qr-downloads/${encodeURIComponent(prepared.id)}/file`, {
-                headers: { Authorization: `Bearer ${prepared.deliveryToken}` },
+                headers: { ...accessHeaders, Authorization: `Bearer ${prepared.deliveryToken}` },
               });
               if (!fileResponse.ok) throw new Error('Stored poster could not be retrieved.');
               const deliveredBlob = await fileResponse.blob();
@@ -2041,17 +2237,15 @@ function QRDesignStudioInner() {
 
               const completedResponse = await fetch(`/api/qr-downloads/${encodeURIComponent(prepared.id)}/complete`, {
                 method: 'POST',
-                headers: { Authorization: `Bearer ${prepared.deliveryToken}` },
+                headers: { ...accessHeaders, Authorization: `Bearer ${prepared.deliveryToken}` },
               });
               if (completedResponse.ok) {
                 showToast('Poster PNG downloaded and recorded.');
               } else {
                 showToast('Poster PNG downloaded. Its delivery could not be recorded.');
               }
-            } catch {
-              // Keep guest exports available if Supabase or the tracking migration is unavailable.
-              downloadBlob(blob);
-              showToast('Poster PNG downloaded. Download tracking was unavailable.');
+            } catch (error) {
+              showToast(error instanceof Error ? error.message : 'Poster download could not be completed.');
             }
           })();
         }, 'image/png');
@@ -2065,11 +2259,233 @@ function QRDesignStudioInner() {
   };
 
   const handleExportPDF = () => {
-    if (!destinationValidation.valid || !realQrDataUrl || !generatedQrTarget) {
-      showToast('Enter a valid destination before printing the poster.');
+    void (async () => {
+      try {
+        if (!destinationValidation.valid) {
+          showToast('Enter a valid destination before printing the poster.');
+          return;
+        }
+        if (!await ensureSubscriptionAccessForExport('print')) return;
+        if (!realQrDataUrl || !generatedQrTarget) {
+          showToast('The verified QR preview is loading. Try again in a moment.');
+          return;
+        }
+        const clearPrintAuthorization = () => document.documentElement.classList.remove('qr-print-authorized');
+        document.documentElement.classList.add('qr-print-authorized');
+        window.addEventListener('afterprint', clearPrintAuthorization, { once: true });
+        window.print();
+        window.setTimeout(clearPrintAuthorization, 60_000);
+      } catch {
+        showToast('Could not verify subscription access. Please try again.');
+      }
+    })();
+  };
+
+  const persistPendingDownloadDesign = () => {
+    const draft = {
+      activeTab, completedStepSignatures, selectedQrId,
+      selectedQr: selectedQr ? { id: selectedQr.id, publicToken: selectedQr.publicToken } : null,
+      qrListFromServer, placementTag, googleReviewUrl,
+      savedDestinationUrl, destinationMode, qrMode, hasConfirmedDestination,
+      businessName, category, customCategory, subcategory, location, accentColor,
+      logoUrl, thumbnailUrl, qrStyle, geometry, centerEmblem, printSizeMm,
+      selectedPreset, customColors, headline, ctaText, supportingText, viewMode, zoomLevel,
+    };
+    sessionStorage.setItem('reviewqr.pending-download-design', JSON.stringify(draft));
+  };
+
+  const finishAuthenticationForDownload = async () => {
+    setAuthError('');
+    let access = await refreshSubscriptionAccess();
+    for (let attempt = 0; access.code === 'UNAUTHENTICATED' && attempt < 2; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      access = await refreshSubscriptionAccess();
+    }
+    setAuthPassword('');
+    setShowAuthPassword(false);
+    setCheckoutError('');
+    if (access.active) {
+      setSubscriptionGateOnly(false);
+      setDownloadGateOpen(false);
+      showToast('Signed in. Your QR is unlocked; select Download to continue.');
       return;
     }
-    window.print();
+    if (access.code === 'SUBSCRIPTION_REQUIRED') {
+      setSubscriptionGateOnly(true);
+      setDownloadGateMessage('You are signed in. Choose a plan to continue to secure QR download.');
+      setDownloadGateOpen(true);
+      return;
+    }
+    setSubscriptionGateOnly(false);
+    if (access.code === 'UNAUTHENTICATED') {
+      setAuthError('Sign-in succeeded, but the server cannot see your session yet. Retry the account check; if it continues, refresh this page and sign in again.');
+    } else if (access.code === 'ENTITLEMENT_UNAVAILABLE') {
+      setAuthError('Sign-in succeeded, but subscription status could not be loaded. Retry the check; if it continues, contact support to verify the subscription database setup.');
+    } else {
+      setAuthError('Sign-in succeeded, but the subscription service could not be reached. Retry the account check shortly.');
+    }
+    setDownloadGateOpen(true);
+  };
+
+  const handleStartManualRenewal = async (planKey: 'monthly' | 'annual') => {
+    setCheckoutError('');
+    setCheckoutStatus('');
+    const normalizedPhone = checkoutPhone.replace(/\D/g, '');
+    if (!/^\d{10}$/.test(normalizedPhone)) {
+      setCheckoutError('Enter a valid 10-digit mobile number for Cashfree checkout.');
+      return;
+    }
+
+    setCheckoutBusy(true);
+    try {
+      persistPendingDownloadDesign();
+      const isAdminTestCheckout = Boolean(adminTestCouponCode.trim());
+      const idempotencyKeyName = `reviewqr.cashfree.idempotency.${planKey}.${isAdminTestCheckout ? 'admin-test' : 'regular'}`;
+      let idempotencyKey = sessionStorage.getItem(idempotencyKeyName);
+      if (!idempotencyKey) {
+        idempotencyKey = crypto.randomUUID();
+        sessionStorage.setItem(idempotencyKeyName, idempotencyKey);
+      }
+
+      const response = await fetch('/api/subscription/orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+          ...await getSupabaseAuthorizationHeaders(),
+        },
+        body: JSON.stringify({ planKey, phone: normalizedPhone, ...(isAdminTestCheckout ? { couponCode: adminTestCouponCode.trim() } : {}) }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok || !result.paymentSessionId || result.mode !== 'sandbox') {
+        if (result.code === 'ORDER_EXPIRED' || result.code === 'ORDER_NOT_PAYABLE') {
+          sessionStorage.removeItem(idempotencyKeyName);
+          throw new Error('That checkout expired. Select a plan again to start a new payment session.');
+        }
+        if (result.code === 'ACTIVE_SUBSCRIPTION_EXISTS') {
+          throw new Error('This account already has an active subscription.');
+        }
+        if (result.code === 'CHECKOUT_ALREADY_IN_PROGRESS') {
+          throw new Error('A different plan checkout is already in progress. Finish or wait for it to expire before choosing another plan.');
+        }
+        if (result.code === 'CASHFREE_SANDBOX_NOT_CONFIGURED') {
+          throw new Error('Cashfree sandbox credentials and a public HTTPS app URL must be configured before checkout can start.');
+        }
+        if (result.code === 'ADMIN_TEST_COUPON_UNAVAILABLE') {
+          throw new Error('The ₹1 test code is restricted to a Super Admin session with verified two-factor authentication.');
+        }
+        if (result.code === 'INVALID_COUPON') throw new Error('That test code is not valid.');
+        if (result.code === 'COUPON_ALREADY_REDEEMED') throw new Error('The one-time ₹1 test code has already been used successfully.');
+        if (result.code === 'ADMIN_TEST_COUPON_NOT_CONFIGURED') throw new Error('The private sandbox test code is not configured on the server.');
+        if (result.code === 'COUPON_STORAGE_UNAVAILABLE') throw new Error('The one-time test code could not be checked. Please contact the administrator.');
+        throw new Error('Could not start Cashfree sandbox checkout. Please try again.');
+      }
+
+      if (result.couponApplied && result.amountPaise === 100) {
+        setCheckoutStatus('Super Admin test code applied. Cashfree sandbox will charge ₹1 for this test.');
+      } else {
+        setCheckoutStatus(`Cashfree sandbox checkout amount: ₹${(result.amountPaise / 100).toFixed(2)}.`);
+      }
+
+      await loadCashfreeCheckout();
+      const cashfree = window.Cashfree?.({ mode: 'sandbox' });
+      if (!cashfree) throw new Error('Cashfree checkout did not initialize.');
+      const checkoutResult = await cashfree.checkout({ paymentSessionId: result.paymentSessionId });
+      if (checkoutResult?.error?.message) throw new Error(checkoutResult.error.message);
+    } catch (error) {
+      setCheckoutError(error instanceof Error ? error.message : 'Could not start checkout.');
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
+
+  const handleAccountAuth = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError('');
+    setResendMessage('');
+    const normalizedEmail = authEmail.trim().toLowerCase();
+    try {
+      const supabase = createSupabaseBrowserClient();
+      if (authMode === 'login') {
+        const { error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password: authPassword });
+        if (error) {
+          if (error.message.toLowerCase().includes('email not confirmed')) {
+            setAuthEmail(normalizedEmail);
+            setVerificationSent(true);
+            return;
+          }
+          throw error;
+        }
+        await finishAuthenticationForDownload();
+      } else {
+        try {
+          persistPendingDownloadDesign();
+        } catch {
+          throw new Error('Could not preserve this QR design for email verification. Please check available browser storage and try again.');
+        }
+        const { data, error } = await supabase.auth.signUp({
+          email: normalizedEmail,
+          password: authPassword,
+          options: {
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
+              editQrId ? `/qr-studio?edit=${encodeURIComponent(editQrId)}&resumeDownload=1` : '/qr-studio?resumeDownload=1'
+            )}`,
+          },
+        });
+        if (error) throw error;
+        if (data.session) {
+          await finishAuthenticationForDownload();
+        } else {
+          setAuthEmail(normalizedEmail);
+          setVerificationSent(true);
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not complete authentication.';
+      const lowered = message.toLowerCase();
+      if (lowered.includes('already registered') || lowered.includes('user already exists')) {
+        setAuthError('An account may already exist for this email. Sign in, or use Resend verification if you have not confirmed it yet.');
+      } else if (lowered.includes('rate limit') || lowered.includes('email rate')) {
+        setAuthError('Too many verification email requests. Wait a few minutes and try again.');
+      } else {
+        setAuthError(message);
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendSignupEmail = async () => {
+    const normalizedEmail = authEmail.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setResendMessage('Enter your email address first.');
+      return;
+    }
+    setResendBusy(true);
+    setResendMessage('');
+    try {
+      const next = editQrId
+        ? `/qr-studio?edit=${encodeURIComponent(editQrId)}&resumeDownload=1`
+        : '/qr-studio?resumeDownload=1';
+      const { error } = await createSupabaseBrowserClient().auth.resend({
+        type: 'signup',
+        email: normalizedEmail,
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
+        },
+      });
+      if (error) throw error;
+      setAuthEmail(normalizedEmail);
+      setResendMessage('If this address has a pending account, a verification link was sent. Check your spam folder too.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not resend the verification email.';
+      setResendMessage(message.toLowerCase().includes('rate limit')
+        ? 'Email limit reached. Wait a few minutes before requesting another link.'
+        : message);
+    } finally {
+      setResendBusy(false);
+    }
   };
 
   return (
@@ -2079,6 +2495,119 @@ function QRDesignStudioInner() {
         <div className="fixed bottom-6 right-6 z-50 bg-[#0B1C30] text-white px-5 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-bounce border border-slate-700">
           <span className="material-symbols-outlined text-[#89FA9B] text-[20px]">check_circle</span>
           <span className="font-semibold text-xs">{toastMessage}</span>
+        </div>
+      )}
+
+      {downloadGateOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-4" role="dialog" aria-modal="true" aria-labelledby="download-gate-title">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div>
+                <h2 id="download-gate-title" className="text-xl font-bold text-slate-950">
+                  {subscriptionGateOnly ? 'Subscription required' : authMode === 'login' ? 'Sign in to download' : 'Create your account'}
+                </h2>
+                <p className="mt-2 text-sm leading-6 text-slate-600">{downloadGateMessage}</p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setDownloadGateOpen(false)} className="rounded-lg px-2 py-1 text-xl text-slate-500 hover:bg-slate-100">×</button>
+            </div>
+            {subscriptionGateOnly ? (
+              <div className="space-y-4 text-sm leading-6 text-slate-600">
+                <p>Choose a plan for one payment period. Renewals are manual; no automatic charges are set up.</p>
+                <label className="block text-sm font-semibold text-slate-800">Mobile number for Cashfree
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    autoComplete="tel-national"
+                    maxLength={16}
+                    value={checkoutPhone}
+                    onChange={(event) => { setCheckoutPhone(event.target.value); setCheckoutError(''); }}
+                    placeholder="10-digit mobile number"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-blue-500"
+                  />
+                </label>
+                <label className="block text-sm font-semibold text-slate-800">Super Admin sandbox test code (optional)
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={adminTestCouponCode}
+                    onChange={(event) => { setAdminTestCouponCode(event.target.value); setCheckoutError(''); setCheckoutStatus(''); }}
+                    placeholder="Enter private test code"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-blue-500"
+                  />
+                  <span className="mt-1 block text-xs font-normal text-slate-500">Only an MFA-verified Super Admin can use the one-time ₹1 sandbox test price.</span>
+                </label>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('monthly')} className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-left font-semibold text-blue-900 disabled:opacity-60">
+                    <span className="block text-lg">₹99 / month</span>
+                    <span className="text-xs font-normal">Up to 2 new QR codes per period</span>
+                  </button>
+                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('annual')} className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-left font-semibold text-blue-900 disabled:opacity-60">
+                    <span className="block text-lg">₹999 / year</span>
+                    <span className="text-xs font-normal">Up to 5 new QR codes per period</span>
+                  </button>
+                </div>
+                {checkoutBusy && <p role="status" className="text-sm text-blue-700">Preparing sandbox checkout…</p>}
+                {checkoutError && <p role="alert" className="text-sm text-red-700">{checkoutError}</p>}
+                {checkoutStatus && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm font-semibold text-green-800">{checkoutStatus}</p>}
+                <p className="text-xs text-slate-500">Cashfree sandbox only. A successful browser redirect does not activate access; the payment must be verified by the server.</p>
+                <button type="button" onClick={() => setDownloadGateOpen(false)} className="w-full rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-800">Close</button>
+              </div>
+            ) : verificationSent ? (
+              <div className="rounded-xl bg-blue-50 p-4 text-sm leading-6 text-blue-900">
+                Check your inbox and spam folder for a verification link. After verifying, return here and sign in. This editor will remain open. If no message arrives, your Supabase project may need working SMTP settings and this site URL added to its Auth redirect allowlist.
+                <button type="button" disabled={resendBusy} className="mt-3 block font-semibold text-blue-700 disabled:opacity-60" onClick={() => void handleResendSignupEmail()}>
+                  {resendBusy ? 'Sending…' : 'Resend verification email'}
+                </button>
+                {resendMessage && <p role="status" className="mt-2 text-sm">{resendMessage}</p>}
+                <button type="button" className="mt-3 block font-semibold text-blue-700" onClick={() => { setVerificationSent(false); setAuthMode('login'); }}>
+                  Return to sign in
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="mb-4 flex rounded-xl bg-slate-100 p-1 text-sm font-semibold">
+                  <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setResendMessage(''); setShowAuthPassword(false); }} className={`flex-1 rounded-lg px-3 py-2 ${authMode === 'login' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'}`}>Sign in</button>
+                  <button type="button" onClick={() => { setAuthMode('signup'); setAuthError(''); setResendMessage(''); setShowAuthPassword(false); }} className={`flex-1 rounded-lg px-3 py-2 ${authMode === 'signup' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'}`}>Create account</button>
+                </div>
+                <form onSubmit={handleAccountAuth} className="space-y-4">
+                  <label className="block text-sm font-semibold text-slate-800">Email
+                    <input required type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} onBlur={() => setAuthEmail((value) => value.trim().toLowerCase())} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-blue-500" />
+                  </label>
+                  <div>
+                    <label htmlFor={`download-auth-password-${authMode}`} className="block text-sm font-semibold text-slate-800">Password</label>
+                    <div className="relative mt-1">
+                      <input id={`download-auth-password-${authMode}`} required type={showAuthPassword ? 'text' : 'password'} minLength={8} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 pr-20 font-normal outline-none focus:border-blue-500" />
+                      <button type="button" aria-label={showAuthPassword ? 'Hide password' : 'Show password'} aria-pressed={showAuthPassword} onClick={() => setShowAuthPassword((shown) => !shown)} className="absolute inset-y-0 right-3 my-auto h-fit text-xs font-semibold text-blue-700">
+                        {showAuthPassword ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                  </div>
+                  {authError && <p role="alert" className="text-sm text-red-700">{authError}</p>}
+                  {authError.startsWith('Sign-in succeeded, but') && (
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={async () => {
+                        setAuthBusy(true);
+                        try {
+                          await finishAuthenticationForDownload();
+                        } finally {
+                          setAuthBusy(false);
+                        }
+                      }}
+                      className="w-full rounded-xl border border-blue-200 px-4 py-2.5 font-semibold text-blue-700 disabled:opacity-60"
+                    >
+                      {authBusy ? 'Checking account…' : 'Retry account check'}
+                    </button>
+                  )}
+                  <button disabled={authBusy || !isSupabaseConfigured} type="submit" className="w-full rounded-xl bg-blue-700 px-4 py-3 font-bold text-white shadow-sm disabled:opacity-60">
+                    {authBusy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create account'}
+                  </button>
+                  {!isSupabaseConfigured && <p className="text-xs text-red-700">Account access is not configured on this deployment.</p>}
+                </form>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -2118,7 +2647,9 @@ function QRDesignStudioInner() {
           </div>
 
           {/* Right Action Suite */}
-          {activeTab === 'copy' && <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
+          <Link href="/subscription" className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1C30] hover:bg-slate-50">Plan &amp; billing</Link>
+          {activeTab === 'copy' && <>
             <button
               className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-[#0B1C30] transition-colors flex items-center gap-1.5 shadow-xs active:scale-95"
               onClick={handleExportPDF}
@@ -2133,7 +2664,8 @@ function QRDesignStudioInner() {
               <span className="material-symbols-outlined text-[18px]">download</span>
               <span>Download PNG</span>
             </button>
-          </div>}
+          </>}
+          </div>
         </div>
 
         {/* Workspace Grid: 2 Columns (Image 1) */}
@@ -3544,13 +4076,22 @@ function QRDesignStudioInner() {
                         className="w-52 h-52 object-contain"
                       />
                     ) : (
-                      <div className="w-52 h-52 bg-slate-50 flex items-center justify-center p-4 text-center text-xs text-[#565E74]">
-                        {qrGenerationMessage || 'Enter a review destination link to preview your scannable QR code.'}
+                      <div
+                        role="img"
+                        aria-label={hasActiveSubscription ? 'QR preview unavailable' : 'Scannable QR hidden until subscription is active'}
+                        data-testid={hasActiveSubscription ? undefined : 'qr-preview-locked'}
+                        className="w-52 h-52 bg-slate-100 flex flex-col items-center justify-center gap-3 p-5 text-center text-xs text-[#565E74]"
+                      >
+                        <span className="material-symbols-outlined text-4xl text-slate-500">{hasActiveSubscription ? 'qr_code_2' : 'lock'}</span>
+                        <span>{qrGenerationMessage || 'Enter a review destination to continue.'}</span>
+                        {!hasActiveSubscription && destinationValidation.valid && (
+                          <span className="rounded-full bg-white px-3 py-1 font-bold uppercase tracking-wide text-slate-600 shadow-sm">Preview locked</span>
+                        )}
                       </div>
                     )}
 
                     {/* Centered Floating Emblem: Only render if centerEmblem !== 'none' */}
-                    {centerEmblem !== 'none' && (
+                    {hasActiveSubscription && centerEmblem !== 'none' && (
                       <div className="absolute w-10 h-10 rounded-full bg-white shadow-md flex items-center justify-center p-1 border border-slate-100 overflow-hidden pointer-events-none">
                         {centerEmblem === 'business-logo' && (localLogoDataUrl || logoUrl) ? (
                           <img src={localLogoDataUrl || logoUrl} alt="Logo" className="w-full h-full object-cover" />

@@ -119,66 +119,44 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const token = crypto.randomUUID();
   const insertPayload = {
-    business_id: business.id,
-    owner_id: auth.user.id,
-    token,
-    placement_name: parsed.data.placementName,
-    headline: parsed.data.headline,
-    tagline: parsed.data.tagline,
-    supporting_text: parsed.data.supportingText,
-    accent_color: parsed.data.accentColor,
-    template: parsed.data.preset,
-    preset: parsed.data.preset,
-    geometry: parsed.data.geometry,
-    center_emblem: parsed.data.centerEmblem,
-    destination_mode: parsed.data.destinationMode,
-    status: 'active',
-    show_star_bar: false,
+    p_business_id: business.id,
+    p_token: token,
+    p_placement_name: parsed.data.placementName,
+    p_headline: parsed.data.headline,
+    p_tagline: parsed.data.tagline,
+    p_supporting_text: parsed.data.supportingText,
+    p_accent_color: parsed.data.accentColor,
+    p_template: parsed.data.preset,
+    p_preset: parsed.data.preset,
+    p_geometry: parsed.data.geometry,
+    p_center_emblem: parsed.data.centerEmblem,
+    p_destination_mode: parsed.data.destinationMode,
   };
-  const insertResult = await auth.supabase
-    .from('qr_codes')
-    .insert(insertPayload)
-    .select(qrDatabaseFields)
-    .single();
+  const insertResult = await auth.supabase.rpc(
+    'create_qr_code_with_subscription_quota',
+    insertPayload
+  );
 
-  let savedRow = insertResult.data as QrRecord | null;
-  let insertError: unknown = insertResult.error;
-  if (isDestinationModeColumnMissing(insertResult.error)) {
-    if (parsed.data.destinationMode === 'direct') {
-      return NextResponse.json(
-        {
-          code: 'QR_DESTINATION_MODE_MIGRATION_REQUIRED',
-          message: 'Apply the QR destination-mode migration before saving direct QR designs to your account.',
-        },
-        { status: 503 }
-      );
-    }
-
-    const legacyPayload = {
-      business_id: insertPayload.business_id,
-      owner_id: insertPayload.owner_id,
-      token: insertPayload.token,
-      placement_name: insertPayload.placement_name,
-      headline: insertPayload.headline,
-      tagline: insertPayload.tagline,
-      supporting_text: insertPayload.supporting_text,
-      accent_color: insertPayload.accent_color,
-      template: insertPayload.template,
-      preset: insertPayload.preset,
-      geometry: insertPayload.geometry,
-      center_emblem: insertPayload.center_emblem,
-      status: insertPayload.status,
-      show_star_bar: insertPayload.show_star_bar,
-    };
-    const legacyResult = await auth.supabase
-      .from('qr_codes')
-      .insert(legacyPayload)
-      .select(qrDatabaseFieldsLegacy)
-      .single();
-    savedRow = legacyResult.data as QrRecord | null;
-    insertError = legacyResult.error;
+  const savedRow = insertResult.data as QrRecord | null;
+  const insertError = insertResult.error;
+  if (insertError?.message?.includes('QR_QUOTA_EXCEEDED')) {
+    return NextResponse.json(
+      { code: 'QR_QUOTA_EXCEEDED', message: 'Your QR creation allowance for this subscription period has been used.' },
+      { status: 409 }
+    );
   }
-
+  if (insertError?.message?.includes('BUSINESS_NOT_OWNED')) {
+    return NextResponse.json({ code: 'BUSINESS_NOT_FOUND' }, { status: 404 });
+  }
+  if (insertError?.message?.includes('QR_DESTINATION_MODE_MIGRATION_REQUIRED')) {
+    return NextResponse.json(
+      {
+        code: 'QR_DESTINATION_MODE_MIGRATION_REQUIRED',
+        message: 'Apply the QR destination-mode migration before saving direct QR designs to your account.',
+      },
+      { status: 503 }
+    );
+  }
   if (insertError || !savedRow) {
     console.error('Failed to create a QR design for the authenticated business:', insertError);
     return NextResponse.json({ code: 'QR_CREATE_FAILED' }, { status: 500 });

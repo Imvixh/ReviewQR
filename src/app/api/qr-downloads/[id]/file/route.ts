@@ -2,11 +2,22 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
+import { getAuthenticatedClient } from '@/lib/supabase/authenticated-client';
+import { resolveSubscriptionEntitlement } from '@/lib/subscriptions/entitlements';
 
 export const runtime = 'nodejs';
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, { params }: RouteContext): Promise<Response> {
+  const auth = await getAuthenticatedClient(request.headers.get('x-supabase-authorization'));
+  if (!auth.ok) return auth.response;
+  const entitlement = await resolveSubscriptionEntitlement(auth.supabase, auth.user.id);
+  if (entitlement.status === 'unavailable') {
+    return NextResponse.json({ code: 'ENTITLEMENT_UNAVAILABLE' }, { status: 503 });
+  }
+  if (entitlement.status !== 'active') {
+    return NextResponse.json({ code: 'SUBSCRIPTION_REQUIRED' }, { status: 403 });
+  }
   if (!isSupabaseConfigured) return NextResponse.json({ code: 'SUPABASE_NOT_CONFIGURED' }, { status: 503 });
   const { id } = await params;
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || '';

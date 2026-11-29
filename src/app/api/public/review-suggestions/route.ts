@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { resolveSubscriptionEntitlement } from '@/lib/subscriptions/entitlements';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 import { consumePublicAiRequest } from '@/lib/public-ai-rate-limit';
 import { publicQrTokenSchema, reviewSuggestionsSchema } from '@/lib/validation';
@@ -90,6 +92,31 @@ export async function POST(request: Request): Promise<NextResponse> {
   const qr = Array.isArray(qrData) ? qrData[0] : qrData;
   if (!qr || typeof qr !== 'object') {
     return NextResponse.json({ code: 'QR_NOT_FOUND' }, { status: 404 });
+  }
+  // AI is a paid feature of the QR owner's account. The customer scanning a QR
+  // remains anonymous; entitlement is resolved against the stored QR owner.
+  try {
+    const admin = createAdminClient();
+    const { data: ownerQr, error: ownerError } = await admin
+      .from('qr_codes')
+      .select('owner_id')
+      .eq('token', tokenResult.data.token)
+      .maybeSingle();
+    if (ownerError) {
+      return NextResponse.json({ code: 'ENTITLEMENT_UNAVAILABLE' }, { status: 503 });
+    }
+    if (!ownerQr?.owner_id) {
+      return NextResponse.json({ code: 'SUBSCRIPTION_REQUIRED' }, { status: 403 });
+    }
+    const entitlement = await resolveSubscriptionEntitlement(admin, ownerQr.owner_id);
+    if (entitlement.status === 'unavailable') {
+      return NextResponse.json({ code: 'ENTITLEMENT_UNAVAILABLE' }, { status: 503 });
+    }
+    if (entitlement.status !== 'active') {
+      return NextResponse.json({ code: 'SUBSCRIPTION_REQUIRED' }, { status: 403 });
+    }
+  } catch {
+    return NextResponse.json({ code: 'ENTITLEMENT_UNAVAILABLE' }, { status: 503 });
   }
   const businessCategory =
     'business_category' in qr && typeof qr.business_category === 'string'

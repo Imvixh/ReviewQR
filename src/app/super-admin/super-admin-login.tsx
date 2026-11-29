@@ -74,6 +74,11 @@ export default function SuperAdminLoginPortal({
         return;
       }
 
+      if (statusData.reason === 'MFA_ENROLLMENT_REQUIRED') {
+        router.push('/super-admin/otp-setup');
+        return;
+      }
+
       if (!statusData.ok) {
         if (statusData.reason === 'FORBIDDEN') {
           await supabase.auth.signOut();

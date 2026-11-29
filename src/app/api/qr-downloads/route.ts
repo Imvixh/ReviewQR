@@ -4,6 +4,8 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 import { consumeQrDownloadRequest } from '@/lib/public-ai-rate-limit';
 import { safeHttpsUrlSchema } from '@/lib/validation';
+import { getAuthenticatedClient } from '@/lib/supabase/authenticated-client';
+import { resolveSubscriptionEntitlement } from '@/lib/subscriptions/entitlements';
 
 export const runtime = 'nodejs';
 
@@ -30,6 +32,16 @@ function validDestination(value: string): boolean {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
+  const auth = await getAuthenticatedClient(request.headers.get('x-supabase-authorization'));
+  if (!auth.ok) return auth.response;
+  const entitlement = await resolveSubscriptionEntitlement(auth.supabase, auth.user.id);
+  if (entitlement.status === 'unavailable') {
+    return NextResponse.json({ code: 'ENTITLEMENT_UNAVAILABLE' }, { status: 503 });
+  }
+  if (entitlement.status !== 'active') {
+    return NextResponse.json({ code: 'SUBSCRIPTION_REQUIRED' }, { status: 403 });
+  }
+
   const contentLength = Number(request.headers.get('content-length') || 0);
   if (contentLength > MAX_PNG_BYTES + 32_000) {
     return NextResponse.json({ code: 'REQUEST_TOO_LARGE' }, { status: 413 });
@@ -112,14 +124,16 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     const { data: linkedQr, error: linkedQrError } = await admin
       .from('qr_codes')
-      .select('id')
+      .select('id, owner_id')
       .eq('id', qrCodeId)
       .eq('token', qrToken)
       .maybeSingle();
     if (linkedQrError) {
       return NextResponse.json({ code: 'DB_ERROR' }, { status: 503 });
     }
-    if (!linkedQr) return NextResponse.json({ code: 'INVALID_QR_REFERENCE' }, { status: 400 });
+    if (!linkedQr || linkedQr.owner_id !== auth.user.id) {
+      return NextResponse.json({ code: 'INVALID_QR_REFERENCE' }, { status: 400 });
+    }
     linkedQrId = linkedQr.id;
   }
 

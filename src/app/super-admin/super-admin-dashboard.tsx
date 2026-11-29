@@ -50,7 +50,19 @@ export default function SuperAdminDashboard({
   const [metrics, setMetrics] = useState<PlatformOverviewMetrics>(initialMetrics);
   const [qrs, setQrs] = useState<AdminQrCodeItem[]>(initialMetrics.qrCodes || []);
   const [users, setUsers] = useState<SuperAdminUserItem[]>([]);
-  const [activeTab, setActiveTab] = useState<'analytics' | 'qrs' | 'downloads' | 'users'>('analytics');
+  const [activeTab, setActiveTab] = useState<'analytics' | 'qrs' | 'downloads' | 'users' | 'billing'>('analytics');
+  const [billingEmail, setBillingEmail] = useState('');
+  const [billingUsers, setBillingUsers] = useState<Array<{
+    id: string; email: string; name: string;
+    subscriptions: Array<{ id: string; plan_key: string; status: string; period_start: string; period_end: string; created_at: string }>;
+    payments: Array<{
+      id: string; plan_key: string; amount_paise: number; discount_paise?: number; coupon_code_hash?: string | null; currency: string; provider_order_id: string | null;
+      provider_payment_id: string | null; status: string; created_at: string; verified_at: string | null;
+      events: Array<{ id: string; event_type: string; verification_status: string; processing_status: string; received_at: string; processed_at: string | null }>;
+    }>;
+  }>>([]);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [billingError, setBillingError] = useState('');
 
   const [isLoadingQrs, setIsLoadingQrs] = useState(false);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
@@ -142,6 +154,26 @@ export default function SuperAdminDashboard({
     } finally {
       setIsLoadingDownloads(false);
     }
+  };
+
+  const searchBilling = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (billingEmail.trim().length < 3) {
+      setBillingError('Enter at least three characters of an email address.');
+      setBillingUsers([]);
+      return;
+    }
+    setBillingLoading(true);
+    setBillingError('');
+    try {
+      const response = await fetch(`/api/super-admin/billing?email=${encodeURIComponent(billingEmail.trim())}`, { cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error || result.code || 'Billing search failed.');
+      setBillingUsers(result.users || []);
+    } catch (error) {
+      setBillingError(error instanceof Error ? error.message : 'Billing search failed.');
+      setBillingUsers([]);
+    } finally { setBillingLoading(false); }
   };
 
   useEffect(() => {
@@ -586,6 +618,17 @@ export default function SuperAdminDashboard({
           >
             <span className="material-symbols-outlined text-base">group</span>
             <span>User Accounts &amp; Owners ({users.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('billing')}
+            className={`py-3.5 px-4 text-xs font-bold transition-all border-b-2 flex items-center gap-2 ${
+              activeTab === 'billing' ? 'border-[#38BDF8] text-[#38BDF8]' : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span className="material-symbols-outlined text-base">payments</span>
+            <span>Subscriptions &amp; Payments</span>
           </button>
         </div>
       </div>
@@ -1148,6 +1191,45 @@ export default function SuperAdminDashboard({
                 </table>
               </div>
             )}
+          </section>
+        )}
+
+        {activeTab === 'billing' && (
+          <section className="space-y-6 animate-fade-in">
+            <div>
+              <h2 className="text-xl font-bold text-white">Subscription and payment records</h2>
+              <p className="mt-1 text-sm text-slate-400">Search by account email. Provider events and server-verified payments are shown as separate states; no manual payment or entitlement edits are available here.</p>
+            </div>
+            <form onSubmit={searchBilling} className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-[#0F172A] p-4 sm:flex-row">
+              <input value={billingEmail} onChange={(event) => setBillingEmail(event.target.value)} type="search" autoComplete="email" placeholder="Search user email" aria-label="Search billing records by email" className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white outline-none focus:border-sky-500" />
+              <button disabled={billingLoading} className="rounded-xl bg-sky-700 px-5 py-3 text-sm font-bold text-white disabled:opacity-50">{billingLoading ? 'Searching…' : 'Search billing'}</button>
+            </form>
+            {billingError && <p role="alert" className="rounded-xl border border-red-800 bg-red-950/50 p-4 text-sm text-red-200">{billingError}</p>}
+            {!billingLoading && !billingError && billingUsers.length === 0 && <p className="rounded-xl border border-slate-800 bg-[#0F172A] p-5 text-sm text-slate-400">Enter part of a user email to inspect billing history.</p>}
+            <div className="space-y-5">
+              {billingUsers.map((user) => (
+                <article key={user.id} className="space-y-4 rounded-2xl border border-slate-800 bg-[#0F172A] p-5">
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                    <div><h3 className="font-bold text-white">{user.name}</h3><p className="text-sm text-slate-400">{user.email}</p></div>
+                    <span className="text-xs text-slate-500">Account {user.id}</span>
+                  </header>
+                  <div>
+                    <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Subscription periods</h4>
+                    {user.subscriptions.length ? <div className="space-y-2">{user.subscriptions.map((subscription) => <div key={subscription.id} className="flex flex-wrap justify-between gap-2 rounded-xl bg-slate-900 px-3 py-2 text-sm"><span className="text-white">{subscription.plan_key} · {subscription.status}</span><span className="text-slate-400">{new Date(subscription.period_start).toLocaleString()} – {new Date(subscription.period_end).toLocaleString()}</span></div>)}</div> : <p className="text-sm text-slate-500">No subscription period recorded.</p>}
+                  </div>
+                  <div>
+                    <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Payment attempts</h4>
+                    {user.payments.length ? <div className="space-y-3">{user.payments.map((payment) => <div key={payment.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+                      <div className="flex flex-wrap justify-between gap-2 text-sm"><strong className="text-white">{payment.plan_key} · ₹{(payment.amount_paise / 100).toFixed(2)} {payment.currency}</strong><span className="font-semibold text-sky-300">{payment.status === 'verified' ? 'Verified by server' : payment.status === 'pending' ? 'Pending with provider' : payment.status === 'needs_review' ? 'Needs manual review' : payment.status}</span></div>
+                      {payment.coupon_code_hash && <p className="mt-1 text-xs font-semibold text-emerald-300">One-time Super Admin sandbox code · discount ₹{((payment.discount_paise || 0) / 100).toFixed(2)} · final amount ₹{(payment.amount_paise / 100).toFixed(2)}</p>}
+                      <p className="mt-2 break-all text-xs text-slate-400">Cashfree order: {payment.provider_order_id || '—'} · Payment ref: {payment.provider_payment_id || '—'}</p>
+                      <p className="mt-1 text-xs text-slate-400">Created {new Date(payment.created_at).toLocaleString()}{payment.verified_at ? ` · Verified ${new Date(payment.verified_at).toLocaleString()}` : ''}</p>
+                      {payment.events.length > 0 && <div className="mt-3 border-t border-slate-800 pt-2"><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">Provider event observations</p>{payment.events.map((event) => <p key={event.id} className="text-xs text-slate-400">{event.event_type} · verification {event.verification_status} · processing {event.processing_status} · received {new Date(event.received_at).toLocaleString()}{event.processed_at ? ` · handled ${new Date(event.processed_at).toLocaleString()}` : ''}</p>)}</div>}
+                    </div>)}</div> : <p className="text-sm text-slate-500">No payment orders recorded.</p>}
+                  </div>
+                </article>
+              ))}
+            </div>
           </section>
         )}
       </main>

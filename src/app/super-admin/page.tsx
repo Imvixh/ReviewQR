@@ -26,6 +26,8 @@ export default async function SuperAdminPage() {
           />
         );
       }
+      case 'MFA_UNAVAILABLE':
+        return <SuperAdminAccessDenied userEmail={auth.user.email} />;
       case 'FORBIDDEN':
         return <SuperAdminAccessDenied userEmail={auth.user.email} />;
       case 'MFA_ENROLLMENT_REQUIRED':

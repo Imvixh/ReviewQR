@@ -1,19 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getSuperAdminAuthContext, getSuperAdminBootstrapStatus } from '@/lib/auth/super-admin';
+import { getSuperAdminAuthContext } from '@/lib/auth/super-admin';
 
 export async function GET(): Promise<NextResponse> {
-  const [auth, bootstrap] = await Promise.all([
-    getSuperAdminAuthContext(),
-    getSuperAdminBootstrapStatus(),
-  ]);
+  const auth = await getSuperAdminAuthContext();
 
   if (!auth.ok) {
     return NextResponse.json({
       ok: false,
       reason: auth.reason,
-      user: 'user' in auth ? { id: auth.user.id, email: auth.user.email } : null,
-      factorId: 'factorId' in auth ? auth.factorId : null,
-      bootstrapAllowed: bootstrap.registrationAllowed,
+      ...(auth.reason === 'MFA_CHALLENGE_REQUIRED' ? { factorId: auth.factorId } : {}),
     });
   }
 
@@ -21,8 +16,6 @@ export async function GET(): Promise<NextResponse> {
     ok: true,
     reason: 'AUTHORIZED',
     aal: auth.aal,
-    user: { id: auth.user.id, email: auth.user.email },
-    factorId: auth.factorId,
-    bootstrapAllowed: bootstrap.registrationAllowed,
+    user: { id: auth.user.id },
   });
 }

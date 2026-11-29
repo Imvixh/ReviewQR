@@ -9,7 +9,8 @@ export type SuperAdminAuthResult =
   | { ok: false; reason: 'FORBIDDEN'; user: User }
   | { ok: false; reason: 'MFA_ENROLLMENT_REQUIRED'; user: User }
   | { ok: false; reason: 'MFA_CHALLENGE_REQUIRED'; user: User; factorId: string }
-  | { ok: true; user: User; factorId: string; aal: 'aal1' | 'aal2' };
+  | { ok: false; reason: 'MFA_UNAVAILABLE'; user: User }
+  | { ok: true; user: User; factorId: string; aal: 'aal2' };
 
 /**
  * Verifies whether a given user ID exists in public.platform_super_admins.
@@ -210,6 +211,7 @@ export async function getSuperAdminAuthContext(): Promise<SuperAdminAuthResult> 
 
     if (mfaError) {
       console.warn('Error fetching MFA assurance level:', mfaError);
+      return { ok: false, reason: 'MFA_UNAVAILABLE', user };
     }
 
     const { data: factorsData, error: factorsError } =
@@ -217,6 +219,7 @@ export async function getSuperAdminAuthContext(): Promise<SuperAdminAuthResult> 
 
     if (factorsError) {
       console.warn('Error listing MFA factors:', factorsError);
+      return { ok: false, reason: 'MFA_UNAVAILABLE', user };
     }
 
     const verifiedTotp = factorsData?.totp?.find((f) => f.status === 'verified');
@@ -240,21 +243,10 @@ export async function getSuperAdminAuthContext(): Promise<SuperAdminAuthResult> 
       };
     }
 
-    // Case 2: No verified TOTP factor enrolled yet -> Allow Super Admin login at aal1
-    return {
-      ok: true,
-      user,
-      factorId: '',
-      aal: 'aal1',
-    };
+    return { ok: false, reason: 'MFA_ENROLLMENT_REQUIRED', user };
   } catch (mfaCatch) {
     console.error('MFA context check error:', mfaCatch);
-    return {
-      ok: true,
-      user,
-      factorId: '',
-      aal: 'aal1',
-    };
+    return { ok: false, reason: 'MFA_UNAVAILABLE', user };
   }
 }
 

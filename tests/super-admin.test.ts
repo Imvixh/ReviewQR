@@ -172,7 +172,7 @@ describe('Super Admin Server Authorization & MFA Enforcement', () => {
     }
   });
 
-  it('authorizes super admin at aal1 when no verified TOTP factor is enrolled yet', async () => {
+  it('requires MFA enrollment before a Super Admin can access any protected route', async () => {
     mockUserAuth.mockResolvedValue({
       data: {
         user: { id: 'super-admin-1', email: 'admin@revvly.app' },
@@ -189,15 +189,19 @@ describe('Super Admin Server Authorization & MFA Enforcement', () => {
         }),
       }),
     });
+    mockMfaAal.mockResolvedValue({
+      data: { currentLevel: 'aal1', nextLevel: 'aal2' },
+      error: null,
+    });
     mockMfaFactors.mockResolvedValue({
       data: { all: [], totp: [] },
       error: null,
     });
 
     const res = await getSuperAdminAuthContext();
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.aal).toBe('aal1');
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.reason).toBe('MFA_ENROLLMENT_REQUIRED');
     }
   });
 

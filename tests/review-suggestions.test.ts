@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/lib/supabase/server', () => ({ createClient: vi.fn() }));
+vi.mock('../src/lib/supabase/admin', () => ({ createAdminClient: vi.fn() }));
 vi.mock('../src/lib/supabase/env', () => ({ isSupabaseConfigured: true }));
 
 import { createClient } from '../src/lib/supabase/server';
+import { createAdminClient } from '../src/lib/supabase/admin';
 import { POST } from '../src/app/api/public/review-suggestions/route';
 
 const requestFor = (
@@ -22,8 +24,20 @@ const feedback = {
   experience: 'The staff helped us find the entrance.',
 };
 
+const { mockResolveEntitlement } = vi.hoisted(() => ({ mockResolveEntitlement: vi.fn() }));
+vi.mock('../src/lib/subscriptions/entitlements', () => ({
+  resolveSubscriptionEntitlement: mockResolveEntitlement,
+}));
+
 describe('Public review suggestions API', () => {
+  const mockOwnerAccess = (active: boolean) => {
+    const builder = { select: () => builder, eq: () => builder, maybeSingle: async () => ({ data: { owner_id: 'owner-1' }, error: null }) };
+    vi.mocked(createAdminClient).mockReturnValue({ from: () => builder } as never);
+    mockResolveEntitlement.mockResolvedValue({ status: active ? 'active' : 'inactive' });
+  };
+
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
     vi.stubEnv('OPENAI_API_KEY', 'test-server-key');
@@ -49,6 +63,7 @@ describe('Public review suggestions API', () => {
         error: null,
       })),
     } as never);
+    mockOwnerAccess(true);
   });
 
   afterEach(() => {
@@ -72,6 +87,16 @@ describe('Public review suggestions API', () => {
     expect(userMessage.businessCategory).toBe('Hotel');
     expect(payload.messages[0].content).toContain('Do not add any service');
     expect(providerRequest[1]?.headers).toHaveProperty('Authorization', 'Bearer test-server-key');
+  });
+
+  it('denies paid AI suggestions when the QR owner has no active subscription', async () => {
+    mockOwnerAccess(false);
+    const response = await POST(requestFor(feedback, '198.51.100.20'));
+    const result = await response.json();
+
+    expect(response.status).toBe(403);
+    expect(result.code).toBe('SUBSCRIPTION_REQUIRED');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('returns a truthful unavailable state when the provider key is missing', async () => {

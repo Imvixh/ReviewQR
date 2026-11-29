@@ -44,6 +44,11 @@ export async function GET(): Promise<NextResponse> {
           },
           { status: 403 }
         );
+      case 'MFA_UNAVAILABLE':
+        return NextResponse.json(
+          { code: 'MFA_UNAVAILABLE', error: 'Two-factor authentication could not be verified. Try again later.' },
+          { status: 503 }
+        );
     }
   }
 
