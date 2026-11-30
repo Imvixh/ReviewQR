@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 import { consumeQrDownloadRequest } from '@/lib/public-ai-rate-limit';
+import { hasActivePaidAccess } from '@/lib/billing/subscription';
 import { safeHttpsUrlSchema } from '@/lib/validation';
 
 export const runtime = 'nodejs';
@@ -112,7 +113,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     const { data: linkedQr, error: linkedQrError } = await admin
       .from('qr_codes')
-      .select('id')
+      .select('id, owner_id')
       .eq('id', qrCodeId)
       .eq('token', qrToken)
       .maybeSingle();
@@ -121,6 +122,16 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     if (!linkedQr) return NextResponse.json({ code: 'INVALID_QR_REFERENCE' }, { status: 400 });
     linkedQrId = linkedQr.id;
+
+    // Paid gate: a guided (paid) QR linked to an account may only be prepared
+    // for download while its owner has an active subscription. Direct (free)
+    // QR downloads and guest/unlinked exports are unaffected.
+    if (qrType === 'guided') {
+      const ownerId = (linkedQr as { owner_id?: string }).owner_id;
+      if (!ownerId || !(await hasActivePaidAccess(admin, ownerId))) {
+        return NextResponse.json({ code: 'PAYMENT_REQUIRED' }, { status: 402 });
+      }
+    }
   }
 
   const { error: uploadError } = await admin.storage

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import MarketingFooter from '@/components/marketing/MarketingFooter';
 import MarketingHeader from '@/components/marketing/MarketingHeader';
+import PricingSection from '@/components/marketing/PricingSection';
 
 const PHRASING_SUGGESTIONS: Record<number, string[]> = {
   5: [
@@ -1580,7 +1581,10 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* ================= 11. FINAL CALL TO ACTION ================= */}
+        {/* ================= 11. PRICING ================= */}
+        <PricingSection />
+
+        {/* ================= 12. FINAL CALL TO ACTION ================= */}
         <section className="w-full max-w-7xl mx-auto px-6 lg:px-12 py-20 lg:py-28">
           <div
             className="relative rounded-3xl p-10 sm:p-16 lg:p-20 text-center text-white overflow-hidden shadow-2xl bg-[#0F172A]"

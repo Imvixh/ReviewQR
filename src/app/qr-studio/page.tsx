@@ -1793,7 +1793,40 @@ function QRDesignStudioInner() {
     }
   };
 
+  // Paid gate: guided QRs are the paid product. Their poster must not be
+  // downloaded until the owner has an active subscription (payment complete).
+  // Direct QRs are free and are never gated.
+  const ensurePaidDownloadAccess = async (): Promise<boolean> => {
+    if (qrMode !== 'guided') return true;
+    try {
+      const response = await fetch('/api/billing/subscription', { cache: 'no-store' });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.active) return true;
+      }
+    } catch {
+      // A failed status check must not unlock a paid download.
+    }
+    showToast('Guided QR downloads are a paid feature. Please subscribe to unlock this download.');
+    router.push('/#pricing');
+    return false;
+  };
+
   const handleDownloadPNG = () => {
+    if (!destinationValidation.valid || !realQrDataUrl || !generatedQrTarget) {
+      showToast('Enter a valid destination before exporting the poster.');
+      return;
+    }
+    if (qrMode === 'guided') {
+      void (async () => {
+        if (await ensurePaidDownloadAccess()) handleDownloadPNGDirect();
+      })();
+      return;
+    }
+    handleDownloadPNGDirect();
+  };
+
+  const handleDownloadPNGDirect = () => {
     if (!destinationValidation.valid || !realQrDataUrl || !generatedQrTarget) {
       showToast('Enter a valid destination before exporting the poster.');
       return;
@@ -2025,6 +2058,13 @@ function QRDesignStudioInner() {
 
               const prepareResponse = await fetch('/api/qr-downloads', { method: 'POST', body: form });
               const prepared = await prepareResponse.json();
+              if (prepareResponse.status === 402) {
+                // Paid gate held on the server: never fall back to a local
+                // download for a paid QR whose payment is not complete.
+                showToast('This is a paid QR. Please subscribe to unlock this download.');
+                router.push('/#pricing');
+                return;
+              }
               if (!prepareResponse.ok || !prepared.ok || !prepared.id || !prepared.deliveryToken) {
                 throw new Error('Download tracking could not be prepared.');
               }
@@ -2067,6 +2107,12 @@ function QRDesignStudioInner() {
   const handleExportPDF = () => {
     if (!destinationValidation.valid || !realQrDataUrl || !generatedQrTarget) {
       showToast('Enter a valid destination before printing the poster.');
+      return;
+    }
+    if (qrMode === 'guided') {
+      void (async () => {
+        if (await ensurePaidDownloadAccess()) window.print();
+      })();
       return;
     }
     window.print();

@@ -115,3 +115,9 @@ Earlier local checks passed before the current dual-mode changes. Current checks
 - [ ] Playwright end-to-end flow for the current implementation [BLOCKED pending browser-cookie verification]
 - [ ] Apply approved corrective migration `20261109000002_revoke_anon_owner_analytics.sql` [BLOCKED pending approval; do not reapply `20261109000001`]
 - [ ] Production deployment [BLOCKED; revoke anonymous analytics grant, verify Storage policies/migration catalog/browser auth, and configure a public HTTPS deployment URL before release]
+
+## Phase 10 — Cashfree subscription billing (2026-12-01; gateway changed from Razorpay to Cashfree by owner)
+- [ ] Cashfree PG order checkout for ₹99/month and ₹999/year plans (`/api/billing/checkout` → Cashfree checkout JS) [IN PROGRESS; code + unit tests local, live payment BLOCKED pending owner entering his Cashfree App ID + Secret into `.env.local` himself and confirming sandbox vs production keys]
+- [ ] Verified activation via `/api/billing/verify` (server-side Cashfree order-status check) and `/api/billing/webhook` (HMAC-SHA256 signature-verified) into `public.subscriptions` (migration `20261201000001_subscriptions.sql`) [IN PROGRESS; migration not applied to hosted Supabase]
+- [ ] Homepage Pricing section (`#pricing`) with Free ₹0 / Monthly ₹99 / Yearly ₹999 and Cashfree checkout [IN PROGRESS; local]
+- [ ] Paid (guided) QR download gate: studio client check + `/api/qr-downloads` 402 for account-linked guided QRs without an active subscription; direct (free) QR downloads unchanged [IN PROGRESS; local, hosted verification pending]
