@@ -18,7 +18,7 @@ type BillingData = {
 };
 
 type CashfreeCheckout = { checkout: (options: { paymentSessionId: string }) => Promise<{ error?: { message?: string } } | void> };
-declare global { interface Window { Cashfree?: (options: { mode: 'sandbox' }) => CashfreeCheckout } }
+declare global { interface Window { Cashfree?: (options: { mode: 'sandbox' | 'production' }) => CashfreeCheckout } }
 
 function loadCashfree(): Promise<void> {
   if (window.Cashfree) return Promise.resolve();
@@ -74,18 +74,18 @@ export default function SubscriptionBilling() {
         body: JSON.stringify({ planKey, phone: normalizedPhone }),
       });
       const result = await response.json();
-      if (!response.ok || !result.ok || !result.paymentSessionId || result.mode !== 'sandbox') {
+      if (!response.ok || !result.ok || !result.paymentSessionId || (result.mode !== 'sandbox' && result.mode !== 'production')) {
         if (result.code === 'ORDER_EXPIRED' || result.code === 'ORDER_NOT_PAYABLE') sessionStorage.removeItem(storageKey);
         throw new Error(result.code === 'CASHFREE_SANDBOX_NOT_CONFIGURED'
-          ? 'Cashfree sandbox credentials and a public HTTPS app URL must be configured before checkout can start.'
+          ? `Cashfree credentials and a public HTTPS app URL must be configured before checkout can start.${Array.isArray(result.missing) && result.missing.length ? ` Missing or invalid: ${result.missing.join(', ')}.` : ''}`
           : result.code === 'ACTIVE_SUBSCRIPTION_EXISTS'
             ? 'This account already has an active subscription.'
             : result.code === 'CHECKOUT_ALREADY_IN_PROGRESS'
               ? 'Finish or wait for the current checkout to expire before selecting another plan.'
-              : 'Could not start Cashfree sandbox checkout. Please try again.');
+              : 'Could not start Cashfree checkout. Please try again.');
       }
       await loadCashfree();
-      const checkout = window.Cashfree?.({ mode: 'sandbox' });
+      const checkout = window.Cashfree?.({ mode: result.mode });
       if (!checkout) throw new Error('Cashfree checkout did not initialize.');
       const outcome = await checkout.checkout({ paymentSessionId: result.paymentSessionId });
       if (outcome?.error?.message) throw new Error(outcome.error.message);
@@ -120,11 +120,12 @@ export default function SubscriptionBilling() {
               <input type="tel" inputMode="numeric" autoComplete="tel-national" maxLength={16} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="10-digit mobile number" className="mt-1 block w-full max-w-sm rounded-xl border border-slate-300 px-3 py-2.5 font-normal" />
             </label>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <button disabled={active || Boolean(busy)} onClick={() => void startCheckout('monthly')} className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-left font-semibold text-blue-950 disabled:cursor-not-allowed disabled:opacity-50"><span className="block text-xl">₹99 / month</span><span className="text-xs font-normal">Up to 2 new QR codes per period</span></button>
-              <button disabled={active || Boolean(busy)} onClick={() => void startCheckout('annual')} className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-left font-semibold text-blue-950 disabled:cursor-not-allowed disabled:opacity-50"><span className="block text-xl">₹999 / year</span><span className="text-xs font-normal">Up to 5 new QR codes per period</span></button>
+              <button disabled={active || Boolean(busy)} onClick={() => void startCheckout('monthly')} className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-left font-semibold text-blue-950 disabled:cursor-not-allowed disabled:opacity-50"><span className="block text-xl">₹99 / month</span><span className="mt-1 block text-xs font-normal">1 new QR code included · Valid for 1 month</span><span className="mt-2 block text-xs font-normal">✓ Guided Review Assistant QR</span><span className="block text-xs font-normal">✓ Print-ready posters (PNG + Print/PDF)</span><span className="block text-xs font-normal">✓ All templates &amp; custom branding</span></button>
+              <button disabled={active || Boolean(busy)} onClick={() => void startCheckout('annual')} className="relative rounded-xl border-2 border-blue-700 bg-blue-50 p-4 text-left font-semibold text-blue-950 disabled:cursor-not-allowed disabled:opacity-50"><span className="block text-xl">₹999 / year</span><span className="block text-xs font-semibold text-blue-700">Best value · Save 16% · Just ₹83 / month</span><span className="mt-1 block text-xs font-normal">3 new QR codes included · Valid for 1 full year</span><span className="mt-2 block text-xs font-normal">✓ Guided Review Assistant QR</span><span className="block text-xs font-normal">✓ Print-ready posters (PNG + Print/PDF)</span><span className="block text-xs font-normal">✓ All templates &amp; custom branding</span></button>
             </div>
-            {busy && <p role="status" className="mt-3 text-sm text-blue-700">Preparing {busy} sandbox checkout…</p>}
-            <p className="mt-3 text-xs text-slate-500">Sandbox checkout only. The server must verify payment with Cashfree before access is activated.</p>
+            <p className="mt-3 text-xs text-slate-500">Both plans include the same features, including scan &amp; review-click tracking and secure QR poster download. They differ only in QR count and validity.</p>
+            {busy && <p role="status" className="mt-3 text-sm text-blue-700">Preparing {busy} checkout…</p>}
+            <p className="mt-3 text-xs text-slate-500">Secure payment by Cashfree. The server must verify payment with Cashfree before access is activated.</p>
           </section>
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h2 className="text-xl font-bold">Payment history</h2>

@@ -1510,6 +1510,102 @@ export default function LandingPage() {
           </div>
         </section>
 
+        {/* ================= 9B. PRICING ================= */}
+        <section className="w-full py-20 lg:py-28 bg-white border-b border-outline" id="pricing">
+          <div className="max-w-7xl mx-auto px-6 lg:px-12">
+            <div className="text-center max-w-2xl mx-auto mb-16">
+              <span className="text-xs font-bold uppercase tracking-wider text-primary font-mono block mb-2">
+                PRICING
+              </span>
+              <h2 className="font-display font-extrabold text-3xl sm:text-4xl text-navy mb-4">
+                Simple pricing
+              </h2>
+              <p className="text-secondary text-base">
+                Design your poster free. You only pay when you are ready to download it — sign-in and payment happen inside QR Studio.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">
+              {/* Monthly plan */}
+              <div className="rounded-2xl border border-outline bg-surface p-8 shadow-sm flex flex-col">
+                <span className="font-display font-extrabold text-3xl text-navy">₹99 <span className="text-base font-bold text-secondary">/ month</span></span>
+                <ul className="mt-6 space-y-2.5 text-sm text-navy font-medium flex-1">
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>1 new QR code included</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>Valid for 1 month</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>Guided Review Assistant QR</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>Print-ready posters (PNG + Print/PDF)</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>All templates &amp; custom branding</span>
+                  </li>
+                </ul>
+                <Link
+                  href="/qr-studio"
+                  className="mt-8 inline-flex items-center justify-center gap-2 rounded-xl border border-primary px-6 py-3.5 font-display text-sm font-bold text-primary transition-all hover:bg-primary-light/40 active:scale-95"
+                >
+                  <span className="material-symbols-outlined text-[18px]">qr_code_2</span>
+                  <span>Create your QR</span>
+                </Link>
+              </div>
+
+              {/* Yearly plan */}
+              <div className="relative rounded-2xl border-2 border-primary bg-primary-light/40 p-8 shadow-sm flex flex-col">
+                <span className="absolute -top-3 right-6 rounded-full bg-primary px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-white">
+                  Best value · Save 16%
+                </span>
+                <span className="font-display font-extrabold text-3xl text-navy">₹999 <span className="text-base font-bold text-secondary">/ year</span></span>
+                <span className="mt-1 text-xs font-bold text-primary">Just ₹83 / month</span>
+                <ul className="mt-6 space-y-2.5 text-sm text-navy font-medium flex-1">
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>3 new QR codes included</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>Valid for 1 full year</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>Guided Review Assistant QR</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>Print-ready posters (PNG + Print/PDF)</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-primary text-[18px] mt-[1px]">check_circle</span>
+                    <span>All templates &amp; custom branding</span>
+                  </li>
+                </ul>
+                <Link
+                  href="/qr-studio"
+                  className="mt-8 inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-6 py-3.5 font-display text-sm font-bold text-white shadow-md transition-all hover:bg-[#1A73E8] active:scale-95"
+                >
+                  <span className="material-symbols-outlined text-[18px]">qr_code_2</span>
+                  <span>Create your QR</span>
+                </Link>
+              </div>
+            </div>
+
+            <p className="mt-8 text-center text-xs text-secondary max-w-2xl mx-auto leading-relaxed flex items-start justify-center gap-1.5">
+              <span className="material-symbols-outlined text-[15px] mt-[1px]">lock</span>
+              <span>Both plans include the same features, including scan &amp; review-click tracking and secure QR poster download. They differ only in QR count and validity. Secure payment by Cashfree.</span>
+            </p>
+          </div>
+        </section>
+
         {/* ================= 10. ACCESSIBLE FAQ ACCORDION ================= */}
         <section className="w-full py-20 lg:py-28 bg-surface" id="faq">
           <div className="max-w-4xl mx-auto px-6 lg:px-12">

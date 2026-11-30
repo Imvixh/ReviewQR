@@ -4,14 +4,14 @@ export const SUBSCRIPTION_PLANS = {
     pricePaise: 9_900,
     currency: 'INR',
     durationMonths: 1,
-    qrCreationLimit: 2,
+    qrCreationLimit: 1,
   },
   annual: {
     key: 'annual',
     pricePaise: 99_900,
     currency: 'INR',
     durationYears: 1,
-    qrCreationLimit: 5,
+    qrCreationLimit: 3,
   },
 } as const;
 

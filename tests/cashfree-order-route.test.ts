@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   getAuthenticatedClient: vi.fn(),
   createAdminClient: vi.fn(),
   getCashfreeConfig: vi.fn(),
+  getCashfreeMode: vi.fn(),
   cashfreeRequest: vi.fn(),
   rpc: vi.fn(),
   saveSession: vi.fn(),
@@ -18,8 +19,9 @@ vi.mock('../src/lib/supabase/admin', () => ({ createAdminClient: mocks.createAdm
 vi.mock('../src/lib/supabase/env', () => ({ isSupabaseConfigured: true }));
 vi.mock('../src/lib/payments/cashfree', () => ({
   getCashfreeConfig: mocks.getCashfreeConfig,
+  getCashfreeConfigMissing: () => [],
+  getCashfreeMode: mocks.getCashfreeMode,
   cashfreeRequest: mocks.cashfreeRequest,
-  CASHFREE_MODE: 'sandbox',
 }));
 vi.mock('../src/lib/auth/super-admin', () => ({ getSuperAdminAuthContext: mocks.getSuperAdminAuthContext }));
 vi.mock('server-only', () => ({}));
@@ -44,7 +46,8 @@ describe('Cashfree order creation route', () => {
     mocks.getAuthenticatedClient.mockResolvedValue({ ok: true, user, supabase: {} });
     mocks.getSuperAdminAuthContext.mockResolvedValue({ ok: false, reason: 'FORBIDDEN', user });
     mocks.createClient.mockResolvedValue({ auth: { getUser: async () => ({ data: { user }, error: null }) } });
-    mocks.getCashfreeConfig.mockReturnValue({ clientId: 'sandbox-id', clientSecret: 'sandbox-secret', appOrigin: 'https://reviewqr.example' });
+    mocks.getCashfreeConfig.mockReturnValue({ mode: 'sandbox', apiBaseUrl: 'https://sandbox.cashfree.com', clientId: 'sandbox-id', clientSecret: 'sandbox-secret', appOrigin: 'https://reviewqr.example' });
+    mocks.getCashfreeMode.mockReturnValue('sandbox');
     mocks.rpc.mockResolvedValue({
       data: [{
         id: 'order-row-1',
@@ -122,6 +125,18 @@ describe('Cashfree order creation route', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: 'ADMIN_TEST_COUPON_UNAVAILABLE' });
     expect(mocks.rpc).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('rejects the test coupon in production mode even for a Super Admin', async () => {
+    vi.stubEnv('CASHFREE_ADMIN_TEST_COUPON_CODE', 'REVVLY_ADMIN_TEST');
+    mocks.getCashfreeMode.mockReturnValue('production');
+    mocks.getSuperAdminAuthContext.mockResolvedValue({ ok: true, user, factorId: 'totp-1', aal: 'aal2' });
+    const response = await POST(request({ planKey: 'monthly', phone: '9876543210', couponCode: 'REVVLY_ADMIN_TEST' }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: 'ADMIN_TEST_COUPON_UNAVAILABLE' });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.cashfreeRequest).not.toHaveBeenCalled();
     vi.unstubAllEnvs();
   });
 

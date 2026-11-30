@@ -35,13 +35,13 @@ describe('subscription plan configuration', () => {
       pricePaise: 9900,
       currency: 'INR',
       durationMonths: 1,
-      qrCreationLimit: 2,
+      qrCreationLimit: 1,
     });
     expect(SUBSCRIPTION_PLANS.annual).toMatchObject({
       pricePaise: 99900,
       currency: 'INR',
       durationYears: 1,
-      qrCreationLimit: 5,
+      qrCreationLimit: 3,
     });
   });
 
@@ -75,9 +75,9 @@ describe('server-side subscription entitlement resolver', () => {
       plan: 'annual',
       periodStart: activeAnnual.data.period_start,
       periodEnd: activeAnnual.data.period_end,
-      qrCreationLimit: 5,
+      qrCreationLimit: 3,
       qrCreationsUsed: 2,
-      qrCreationsRemaining: 3,
+      qrCreationsRemaining: 1,
     });
   });
 

@@ -4,7 +4,7 @@ import { getAuthenticatedClient } from '@/lib/supabase/authenticated-client';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 import { SUBSCRIPTION_PLANS, isSubscriptionPlanKey } from '@/lib/subscriptions/plans';
-import { cashfreeRequest, getCashfreeConfig, CASHFREE_MODE } from '@/lib/payments/cashfree';
+import { cashfreeRequest, getCashfreeConfig, getCashfreeConfigMissing, getCashfreeMode } from '@/lib/payments/cashfree';
 import { ADMIN_TEST_COUPON_AMOUNT_PAISE, validateAdminTestCouponCode } from '@/lib/payments/admin-test-coupon';
 import { getSuperAdminAuthContext } from '@/lib/auth/super-admin';
 
@@ -64,6 +64,9 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   let couponCodeHash: string | null = null;
   if (couponCode) {
+    // The ₹1 Super Admin test coupon is a sandbox-only tool; never honour it
+    // against production Cashfree credentials.
+    if (getCashfreeMode() !== 'sandbox') return error('ADMIN_TEST_COUPON_UNAVAILABLE', 403);
     const superAdmin = await getSuperAdminAuthContext();
     if (!superAdmin.ok || superAdmin.user.id !== auth.user.id) return error('ADMIN_TEST_COUPON_UNAVAILABLE', 403);
     const coupon = validateAdminTestCouponCode(couponCode);
@@ -73,7 +76,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   const config = getCashfreeConfig();
-  if (!config) return error('CASHFREE_SANDBOX_NOT_CONFIGURED', 503);
+  if (!config) return NextResponse.json({ code: 'CASHFREE_SANDBOX_NOT_CONFIGURED', missing: getCashfreeConfigMissing() }, { status: 503 });
 
   const regularAmountPaise = SUBSCRIPTION_PLANS[planKey].pricePaise;
   const amountPaise = couponCodeHash ? ADMIN_TEST_COUPON_AMOUNT_PAISE : regularAmountPaise;
@@ -134,7 +137,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       discountPaise: order.discount_paise || 0,
       couponApplied: Boolean(order.coupon_code_hash),
       planKey: order.plan_key,
-      mode: CASHFREE_MODE,
+      mode: config.mode,
     });
   }
 
@@ -212,6 +215,6 @@ export async function POST(request: Request): Promise<NextResponse> {
     discountPaise: order.discount_paise || 0,
     couponApplied: Boolean(order.coupon_code_hash),
     planKey: order.plan_key,
-    mode: CASHFREE_MODE,
+    mode: config.mode,
   });
 }

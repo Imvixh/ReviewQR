@@ -43,7 +43,7 @@ function SubscriptionReturnContent() {
       const payload = await response.json();
       if (!response.ok || !payload.ok) {
         if (payload.code === 'UNAUTHENTICATED') {
-          setError('Sign in to verify this payment. Your QR design is saved in this browser session.');
+          setError('Sign in to verify this payment. Your QR design is saved in this browser.');
         } else if (payload.code === 'ORDER_NOT_FOUND') {
           setError('This payment order could not be found for your account.');
         } else {
@@ -71,7 +71,7 @@ function SubscriptionReturnContent() {
   return (
     <main className="grid min-h-screen place-items-center bg-[#F8F9FF] p-5">
       <section className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-8 shadow-xl">
-        <p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-700">REVVLY · Cashfree sandbox</p>
+        <p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-700">REVVLY · Secure Cashfree payment</p>
         <h1 className="mt-3 text-2xl font-extrabold text-slate-950">
           {checking && !result ? 'Verifying payment' : isVerified ? 'Payment verified' : status === 'pending' ? 'Payment pending' : isTerminal ? 'Payment needs attention' : 'Check payment status'}
         </h1>

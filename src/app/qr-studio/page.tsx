@@ -77,7 +77,7 @@ type CashfreeBrowserCheckout = {
 
 declare global {
   interface Window {
-    Cashfree?: (options: { mode: 'sandbox' }) => CashfreeBrowserCheckout;
+    Cashfree?: (options: { mode: 'sandbox' | 'production' }) => CashfreeBrowserCheckout;
   }
 }
 
@@ -94,6 +94,44 @@ function loadCashfreeCheckout(): Promise<void> {
     script.onerror = () => reject(new Error('Cashfree checkout could not be loaded.'));
     document.head.appendChild(script);
   });
+}
+
+const PENDING_DOWNLOAD_DESIGN_KEY = 'reviewqr.pending-download-design';
+
+// The pending download design lives in localStorage so it survives the
+// Cashfree redirect, a page refresh, and a new tab until the download
+// actually completes. Drafts saved by older builds in sessionStorage are
+// migrated on first read.
+function readPendingDownloadDesign(): string | null {
+  try {
+    const localDraft = window.localStorage.getItem(PENDING_DOWNLOAD_DESIGN_KEY);
+    if (localDraft) return localDraft;
+    const sessionDraft = window.sessionStorage.getItem(PENDING_DOWNLOAD_DESIGN_KEY);
+    if (sessionDraft) {
+      try {
+        window.localStorage.setItem(PENDING_DOWNLOAD_DESIGN_KEY, sessionDraft);
+      } catch {
+        // The session copy is still returned for this restore.
+      }
+      return sessionDraft;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function clearPendingDownloadDesign() {
+  try {
+    window.localStorage.removeItem(PENDING_DOWNLOAD_DESIGN_KEY);
+  } catch {
+    // Storage may be unavailable; there is nothing else to clear.
+  }
+  try {
+    window.sessionStorage.removeItem(PENDING_DOWNLOAD_DESIGN_KEY);
+  } catch {
+    // Storage may be unavailable; there is nothing else to clear.
+  }
 }
 
 export default function QRDesignStudioPage() {
@@ -222,7 +260,7 @@ function QRDesignStudioInner() {
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [checkoutStatus, setCheckoutStatus] = useState('');
-  const [adminTestCouponCode, setAdminTestCouponCode] = useState('');
+  const [checkoutMode, setCheckoutMode] = useState<'sandbox' | 'production' | null>(null);
   const [hasActiveSubscription, setHasActiveSubscription] = useState(false);
   const [realQrDataUrl, setRealQrDataUrl] = useState<string>('');
   const [generatedQrTarget, setGeneratedQrTarget] = useState<string | null>(null);
@@ -969,10 +1007,11 @@ function QRDesignStudioInner() {
       });
     };
 
-    if (resumePendingDownloadDraft) {
+    const pendingDownloadDraft = readPendingDownloadDesign();
+    if (resumePendingDownloadDraft || (pendingDownloadDraft && !isEditMode)) {
       let restoredPendingDraft = false;
       try {
-        const rawDraft = sessionStorage.getItem('reviewqr.pending-download-design');
+        const rawDraft = pendingDownloadDraft;
         if (rawDraft) {
           restoredPendingDraft = true;
           const draft = JSON.parse(rawDraft) as Record<string, unknown>;
@@ -1015,14 +1054,17 @@ function QRDesignStudioInner() {
           const storedThumb = localStorage.getItem('reviewqr_guest_thumb');
           if (storedLogo?.startsWith('data:image/')) setLocalLogoDataUrl(storedLogo);
           if (storedThumb?.startsWith('data:image/')) setLocalThumbDataUrl(storedThumb);
-          sessionStorage.removeItem('reviewqr.pending-download-design');
+          // The stored draft is kept on restore: it is only cleared after a
+          // successful download/print export completes.
         }
       } catch {
         setDestinationMessage({ type: 'error', text: 'The saved QR design could not be restored. Please check your inputs before downloading.' });
       }
       setIsLoadingDestination(false);
       setActiveTab('copy');
-      router.replace(editQrId ? `/qr-studio?edit=${encodeURIComponent(editQrId)}` : '/qr-studio', { scroll: false });
+      if (resumePendingDownloadDraft) {
+        router.replace(editQrId ? `/qr-studio?edit=${encodeURIComponent(editQrId)}` : '/qr-studio', { scroll: false });
+      }
       if (restoredPendingDraft) {
         void refreshSubscriptionAccess().then((access) => {
           if (access.active) {
@@ -1541,6 +1583,11 @@ function QRDesignStudioInner() {
       setGoogleReviewUrl(destinationValidation.url);
       setSavedDestinationUrl(destinationValidation.url);
       setHasConfirmedDestination(true);
+      try {
+        persistPendingDownloadDesign({ googleReviewUrl: destinationValidation.url, savedDestinationUrl: destinationValidation.url, hasConfirmedDestination: true });
+      } catch {
+        // The destination is saved above; a failed draft copy must not block the flow.
+      }
       setDestinationMessage({
         type: 'success',
         text: 'Review destination confirmed. Your QR code is ready to customize.',
@@ -1549,6 +1596,11 @@ function QRDesignStudioInner() {
       return;
     }
     if (isDestinationSaved && isBusinessCategorySaved) {
+      try {
+        persistPendingDownloadDesign();
+      } catch {
+        // The destination is already saved; a failed draft copy must not block the flow.
+      }
       setDestinationMessage({ type: 'success', text: 'Destination is saved. Continue designing your QR code.' });
       setActiveTab('qrstyle');
       return;
@@ -1589,6 +1641,11 @@ function QRDesignStudioInner() {
         setGoogleReviewUrl(destinationValidation.url);
         setSavedDestinationUrl(destinationValidation.url);
         setHasConfirmedDestination(true);
+        try {
+          persistPendingDownloadDesign({ googleReviewUrl: destinationValidation.url, savedDestinationUrl: destinationValidation.url, hasConfirmedDestination: true });
+        } catch {
+          // The destination is saved above; a failed draft copy must not block the flow.
+        }
         setDestinationMessage({
           type: 'success',
           text: 'Review destination confirmed. Your QR code is ready to preview and export.',
@@ -1626,6 +1683,11 @@ function QRDesignStudioInner() {
         thumbnailUrl: business.thumbnailUrl,
       });
       setOrg(updatedOrg);
+      try {
+        persistPendingDownloadDesign({ googleReviewUrl: business.googleReviewUrl, savedDestinationUrl: business.googleReviewUrl, hasConfirmedDestination: true, businessName: business.name, location: business.city });
+      } catch {
+        // The destination is saved above; a failed draft copy must not block the flow.
+      }
       setDestinationMessage({
         type: 'success',
         text: 'Destination saved. Save your QR design to create its public customer link.',
@@ -1957,6 +2019,11 @@ function QRDesignStudioInner() {
   };
 
   const ensureSubscriptionAccessForExport = async (action: 'download' | 'print') => {
+    try {
+      persistPendingDownloadDesign();
+    } catch {
+      // The gate still opens; checkout start persists the design again.
+    }
     const result = await refreshSubscriptionAccess();
     if (result.active) return true;
     if (result.code === 'UNAUTHENTICATED' || result.code === 'SUBSCRIPTION_REQUIRED') {
@@ -2251,6 +2318,9 @@ function QRDesignStudioInner() {
               } else {
                 showToast('Poster PNG downloaded. Its delivery could not be recorded.');
               }
+              // The download has completed, so the pending design no longer
+              // needs to survive a reload or redirect.
+              clearPendingDownloadDesign();
             } catch (error) {
               showToast(error instanceof Error ? error.message : 'Poster download could not be completed.');
             }
@@ -2279,7 +2349,12 @@ function QRDesignStudioInner() {
         }
         const clearPrintAuthorization = () => document.documentElement.classList.remove('qr-print-authorized');
         document.documentElement.classList.add('qr-print-authorized');
-        window.addEventListener('afterprint', clearPrintAuthorization, { once: true });
+        window.addEventListener('afterprint', () => {
+          clearPrintAuthorization();
+          // The print/PDF export has finished, so the pending design no
+          // longer needs to survive a reload or redirect.
+          clearPendingDownloadDesign();
+        }, { once: true });
         window.print();
         window.setTimeout(clearPrintAuthorization, 60_000);
       } catch {
@@ -2288,7 +2363,7 @@ function QRDesignStudioInner() {
     })();
   };
 
-  const persistPendingDownloadDesign = () => {
+  const persistPendingDownloadDesign = (overrides: Record<string, unknown> = {}) => {
     const draft = {
       activeTab, completedStepSignatures, selectedQrId,
       selectedQr: selectedQr ? { id: selectedQr.id, publicToken: selectedQr.publicToken } : null,
@@ -2297,8 +2372,15 @@ function QRDesignStudioInner() {
       businessName, category, customCategory, subcategory, location, accentColor,
       logoUrl, thumbnailUrl, qrStyle, geometry, centerEmblem, printSizeMm,
       selectedPreset, customColors, headline, ctaText, supportingText, viewMode, zoomLevel,
+      ...overrides,
     };
-    sessionStorage.setItem('reviewqr.pending-download-design', JSON.stringify(draft));
+    const serializedDraft = JSON.stringify(draft);
+    localStorage.setItem(PENDING_DOWNLOAD_DESIGN_KEY, serializedDraft);
+    try {
+      sessionStorage.setItem(PENDING_DOWNLOAD_DESIGN_KEY, serializedDraft);
+    } catch {
+      // localStorage is the durable copy; a session mirror is best-effort.
+    }
   };
 
   const finishAuthenticationForDownload = async (explicitAccessToken?: string | null) => {
@@ -2346,8 +2428,7 @@ function QRDesignStudioInner() {
     setCheckoutBusy(true);
     try {
       persistPendingDownloadDesign();
-      const isAdminTestCheckout = Boolean(adminTestCouponCode.trim());
-      const idempotencyKeyName = `reviewqr.cashfree.idempotency.${planKey}.${isAdminTestCheckout ? 'admin-test' : 'regular'}`;
+      const idempotencyKeyName = `reviewqr.cashfree.idempotency.${planKey}.regular`;
       let idempotencyKey = sessionStorage.getItem(idempotencyKeyName);
       if (!idempotencyKey) {
         idempotencyKey = crypto.randomUUID();
@@ -2361,10 +2442,10 @@ function QRDesignStudioInner() {
           'Idempotency-Key': idempotencyKey,
           ...await getSupabaseAuthorizationHeaders(),
         },
-        body: JSON.stringify({ planKey, phone: normalizedPhone, ...(isAdminTestCheckout ? { couponCode: adminTestCouponCode.trim() } : {}) }),
+        body: JSON.stringify({ planKey, phone: normalizedPhone }),
       });
       const result = await response.json();
-      if (!response.ok || !result.ok || !result.paymentSessionId || result.mode !== 'sandbox') {
+      if (!response.ok || !result.ok || !result.paymentSessionId || (result.mode !== 'sandbox' && result.mode !== 'production')) {
         if (result.code === 'ORDER_EXPIRED' || result.code === 'ORDER_NOT_PAYABLE') {
           sessionStorage.removeItem(idempotencyKeyName);
           throw new Error('That checkout expired. Select a plan again to start a new payment session.');
@@ -2376,26 +2457,19 @@ function QRDesignStudioInner() {
           throw new Error('A different plan checkout is already in progress. Finish or wait for it to expire before choosing another plan.');
         }
         if (result.code === 'CASHFREE_SANDBOX_NOT_CONFIGURED') {
-          throw new Error('Cashfree sandbox credentials and a public HTTPS app URL must be configured before checkout can start.');
+          const missing = Array.isArray(result.missing) && result.missing.length ? ` Missing or invalid: ${result.missing.join(', ')}.` : '';
+          throw new Error(`Cashfree credentials and a public HTTPS app URL must be configured before checkout can start.${missing}`);
         }
-        if (result.code === 'ADMIN_TEST_COUPON_UNAVAILABLE') {
-          throw new Error('The ₹1 test code is restricted to a Super Admin session with verified two-factor authentication.');
-        }
-        if (result.code === 'INVALID_COUPON') throw new Error('That test code is not valid.');
-        if (result.code === 'COUPON_ALREADY_REDEEMED') throw new Error('The one-time ₹1 test code has already been used successfully.');
-        if (result.code === 'ADMIN_TEST_COUPON_NOT_CONFIGURED') throw new Error('The private sandbox test code is not configured on the server.');
-        if (result.code === 'COUPON_STORAGE_UNAVAILABLE') throw new Error('The one-time test code could not be checked. Please contact the administrator.');
-        throw new Error('Could not start Cashfree sandbox checkout. Please try again.');
+        throw new Error('Could not start Cashfree checkout. Please try again.');
       }
 
-      if (result.couponApplied && result.amountPaise === 100) {
-        setCheckoutStatus('Super Admin test code applied. Cashfree sandbox will charge ₹1 for this test.');
-      } else {
-        setCheckoutStatus(`Cashfree sandbox checkout amount: ₹${(result.amountPaise / 100).toFixed(2)}.`);
-      }
+      setCheckoutMode(result.mode);
+      setCheckoutStatus(result.mode === 'sandbox'
+        ? `Cashfree sandbox checkout amount: ₹${(result.amountPaise / 100).toFixed(2)}.`
+        : `Cashfree checkout amount: ₹${(result.amountPaise / 100).toFixed(2)}.`);
 
       await loadCashfreeCheckout();
-      const cashfree = window.Cashfree?.({ mode: 'sandbox' });
+      const cashfree = window.Cashfree?.({ mode: result.mode });
       if (!cashfree) throw new Error('Cashfree checkout did not initialize.');
       const checkoutResult = await cashfree.checkout({ paymentSessionId: result.paymentSessionId });
       if (checkoutResult?.error?.message) throw new Error(checkoutResult.error.message);
@@ -2415,6 +2489,11 @@ function QRDesignStudioInner() {
     try {
       const supabase = createSupabaseBrowserClient();
       if (authMode === 'login') {
+        try {
+          persistPendingDownloadDesign();
+        } catch {
+          // Sign-in continues; checkout start persists the design again.
+        }
         const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password: authPassword });
         if (error) {
           if (error.message.toLowerCase().includes('email not confirmed')) {
@@ -2526,7 +2605,10 @@ function QRDesignStudioInner() {
             </div>
             {subscriptionGateOnly ? (
               <div className="space-y-4 text-sm leading-6 text-slate-600">
-                <p>Choose a plan for one payment period. Renewals are manual; no automatic charges are set up.</p>
+                <div className="flex items-center gap-2.5 rounded-2xl bg-[#D8E2FF]/60 px-4 py-3 text-[#0B1C30] ring-1 ring-[#005BBF]/10">
+                  <span className="material-symbols-outlined text-[20px] text-[#005BBF]">verified_user</span>
+                  <p className="text-[13px] font-medium leading-5">You are signed in. Pick a plan, pay once for this period, and your secure QR download unlocks right here. No automatic charges are set up.</p>
+                </div>
                 <label className="block text-sm font-semibold text-slate-800">Mobile number for Cashfree
                   <input
                     type="tel"
@@ -2536,35 +2618,37 @@ function QRDesignStudioInner() {
                     value={checkoutPhone}
                     onChange={(event) => { setCheckoutPhone(event.target.value); setCheckoutError(''); }}
                     placeholder="10-digit mobile number"
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20"
+                    className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-3 font-normal outline-none transition-shadow focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20"
                   />
-                </label>
-                <label className="block text-sm font-semibold text-slate-800">Super Admin sandbox test code (optional)
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={adminTestCouponCode}
-                    onChange={(event) => { setAdminTestCouponCode(event.target.value); setCheckoutError(''); setCheckoutStatus(''); }}
-                    placeholder="Enter private test code"
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20"
-                  />
-                  <span className="mt-1 block text-xs font-normal text-slate-500">Only an MFA-verified Super Admin can use the one-time ₹1 sandbox test price.</span>
                 </label>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('monthly')} className="rounded-xl border border-[#005BBF]/25 bg-[#005BBF]/5 px-4 py-3.5 text-left font-semibold text-[#0B1C30] transition-colors hover:bg-[#005BBF]/10 disabled:opacity-60">
-                    <span className="block text-lg">₹99 / month</span>
-                    <span className="text-xs font-normal">Up to 2 new QR codes per period</span>
+                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('monthly')} className="group rounded-2xl border border-slate-200 bg-white px-4 py-4 text-left shadow-sm transition-all hover:border-[#005BBF]/40 hover:shadow disabled:opacity-60">
+                    <span className="block font-display text-[22px] font-bold tracking-tight text-[#0B1C30]">₹99 / month</span>
+                    <span className="mt-2 flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>1 new QR code included</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>Valid for 1 month</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>Guided Review Assistant QR</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>Print-ready posters (PNG + Print/PDF)</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>All templates &amp; custom branding</span>
+                    <span className="mt-3 block text-xs font-bold text-[#005BBF]">Choose Monthly →</span>
                   </button>
-                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('annual')} className="rounded-xl border border-[#005BBF]/25 bg-[#005BBF]/5 px-4 py-3.5 text-left font-semibold text-[#0B1C30] transition-colors hover:bg-[#005BBF]/10 disabled:opacity-60">
-                    <span className="block text-lg">₹999 / year</span>
-                    <span className="text-xs font-normal">Up to 5 new QR codes per period</span>
+                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('annual')} className="relative rounded-2xl border-2 border-[#005BBF] bg-[#005BBF]/5 px-4 py-4 text-left shadow-sm transition-all hover:bg-[#005BBF]/10 hover:shadow-md disabled:opacity-60">
+                    <span className="absolute -top-2.5 right-3 rounded-full bg-[#005BBF] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Best value · Save 16%</span>
+                    <span className="block font-display text-[22px] font-bold tracking-tight text-[#0B1C30]">₹999 / year</span>
+                    <span className="mt-0.5 block text-xs font-semibold text-[#005BBF]">Just ₹83 / month</span>
+                    <span className="mt-2 flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>3 new QR codes included</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>Valid for 1 full year</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>Guided Review Assistant QR</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>Print-ready posters (PNG + Print/PDF)</span>
+                    <span className="flex items-start gap-1.5 text-xs font-normal leading-5 text-slate-600"><span className="material-symbols-outlined mt-[1px] text-[15px] text-[#005BBF]">check_circle</span>All templates &amp; custom branding</span>
+                    <span className="mt-3 block text-xs font-bold text-[#005BBF]">Choose Yearly →</span>
                   </button>
                 </div>
-                {checkoutBusy && <p role="status" className="text-sm text-[#005BBF]">Preparing sandbox checkout…</p>}
-                {checkoutError && <p role="alert" className="text-sm text-red-700">{checkoutError}</p>}
-                {checkoutStatus && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm font-semibold text-green-800">{checkoutStatus}</p>}
-                <p className="text-xs text-slate-500">Cashfree sandbox only. A successful browser redirect does not activate access; the payment must be verified by the server.</p>
-                <button type="button" onClick={() => setDownloadGateOpen(false)} className="w-full rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-800">Close</button>
+                <p className="text-xs leading-5 text-slate-500">Both plans include the same features, including scan &amp; review-click tracking and secure QR poster download. They differ only in QR count and validity.</p>
+                {checkoutBusy && <p role="status" className="text-sm font-semibold text-[#005BBF]">Preparing checkout…</p>}
+                {checkoutError && <p role="alert" className="rounded-xl bg-red-50 px-3.5 py-2.5 text-sm leading-6 text-red-700">{checkoutError}</p>}
+                {checkoutStatus && <p role="status" className="rounded-xl bg-green-50 p-3 text-sm font-semibold text-green-800">{checkoutStatus}</p>}
+                <p className="flex items-start gap-1.5 text-xs leading-5 text-slate-500"><span className="material-symbols-outlined mt-[1px] text-[15px]">lock</span><span>{checkoutMode === 'sandbox' ? 'Secure payment by Cashfree (sandbox — no real money is charged). Access activates only after the server verifies your payment.' : 'Secure payment by Cashfree. Access activates only after the server verifies your payment.'}</span></p>
+                <button type="button" onClick={() => setDownloadGateOpen(false)} className="w-full rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-800 transition-colors hover:bg-slate-200">Close</button>
               </div>
             ) : verificationSent ? (
               <div className="rounded-2xl bg-[#005BBF]/5 p-4 text-sm leading-6 text-[#0B1C30] ring-1 ring-[#005BBF]/10">
