@@ -34,7 +34,13 @@ import {
   type QrStudioStepSignatures,
 } from '@/lib/qr-studio-steps';
 
-async function getSupabaseAuthorizationHeaders(): Promise<Record<string, string>> {
+async function getSupabaseAuthorizationHeaders(explicitAccessToken?: string | null): Promise<Record<string, string>> {
+  // Prefer a token handed straight from a just-completed sign-in/sign-up:
+  // re-reading the stored session immediately after auth can race and
+  // return no session, which makes the server see an anonymous request.
+  if (explicitAccessToken) {
+    return { 'X-Supabase-Authorization': `Bearer ${explicitAccessToken}` };
+  }
   try {
     const { data, error } = await createSupabaseBrowserClient().auth.getSession();
     const token = !error ? data.session?.access_token : null;
@@ -207,6 +213,7 @@ function QRDesignStudioInner() {
   const [authPassword, setAuthPassword] = useState('');
   const [showAuthPassword, setShowAuthPassword] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [googleSignInNote, setGoogleSignInNote] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [verificationSent, setVerificationSent] = useState(false);
   const [resendBusy, setResendBusy] = useState(false);
@@ -243,11 +250,11 @@ function QRDesignStudioInner() {
   const selectedQr = qrList.find((qr) => qr.id === selectedQrId);
   const selectedQrToken = selectedQr?.publicToken || '';
 
-  const refreshSubscriptionAccess = useCallback(async () => {
+  const refreshSubscriptionAccess = useCallback(async (explicitAccessToken?: string | null) => {
     try {
       const response = await fetch('/api/subscription/access', {
         cache: 'no-store',
-        headers: await getSupabaseAuthorizationHeaders(),
+        headers: await getSupabaseAuthorizationHeaders(explicitAccessToken),
       });
       const result = await response.json();
       const active = response.ok && result.ok === true;
@@ -2294,12 +2301,12 @@ function QRDesignStudioInner() {
     sessionStorage.setItem('reviewqr.pending-download-design', JSON.stringify(draft));
   };
 
-  const finishAuthenticationForDownload = async () => {
+  const finishAuthenticationForDownload = async (explicitAccessToken?: string | null) => {
     setAuthError('');
-    let access = await refreshSubscriptionAccess();
+    let access = await refreshSubscriptionAccess(explicitAccessToken);
     for (let attempt = 0; access.code === 'UNAUTHENTICATED' && attempt < 2; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 350));
-      access = await refreshSubscriptionAccess();
+      access = await refreshSubscriptionAccess(explicitAccessToken);
     }
     setAuthPassword('');
     setShowAuthPassword(false);
@@ -2408,7 +2415,7 @@ function QRDesignStudioInner() {
     try {
       const supabase = createSupabaseBrowserClient();
       if (authMode === 'login') {
-        const { error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password: authPassword });
+        const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password: authPassword });
         if (error) {
           if (error.message.toLowerCase().includes('email not confirmed')) {
             setAuthEmail(normalizedEmail);
@@ -2417,7 +2424,7 @@ function QRDesignStudioInner() {
           }
           throw error;
         }
-        await finishAuthenticationForDownload();
+        await finishAuthenticationForDownload(data.session?.access_token);
       } else {
         try {
           persistPendingDownloadDesign();
@@ -2435,7 +2442,7 @@ function QRDesignStudioInner() {
         });
         if (error) throw error;
         if (data.session) {
-          await finishAuthenticationForDownload();
+          await finishAuthenticationForDownload(data.session.access_token);
         } else {
           setAuthEmail(normalizedEmail);
           setVerificationSent(true);
@@ -2499,16 +2506,23 @@ function QRDesignStudioInner() {
       )}
 
       {downloadGateOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-4" role="dialog" aria-modal="true" aria-labelledby="download-gate-title">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="mb-5 flex items-start justify-between gap-4">
-              <div>
-                <h2 id="download-gate-title" className="text-xl font-bold text-slate-950">
-                  {subscriptionGateOnly ? 'Subscription required' : authMode === 'login' ? 'Sign in to download' : 'Create your account'}
-                </h2>
-                <p className="mt-2 text-sm leading-6 text-slate-600">{downloadGateMessage}</p>
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#0B1C30]/50 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-labelledby="download-gate-title">
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-7 shadow-2xl ring-1 ring-slate-900/5">
+            <div className="mb-6 flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#D8E2FF] text-[#005BBF]">
+                  <span className="material-symbols-outlined text-[22px]">{subscriptionGateOnly ? 'workspace_premium' : 'lock'}</span>
+                </span>
+                <div>
+                  <h2 id="download-gate-title" className="font-display text-xl font-bold tracking-tight text-[#0B1C30]">
+                    {subscriptionGateOnly ? 'Subscription required' : authMode === 'login' ? 'Sign in to download' : 'Create your account'}
+                  </h2>
+                  <p className="mt-1.5 text-sm leading-6 text-slate-600">{downloadGateMessage}</p>
+                </div>
               </div>
-              <button type="button" aria-label="Close" onClick={() => setDownloadGateOpen(false)} className="rounded-lg px-2 py-1 text-xl text-slate-500 hover:bg-slate-100">×</button>
+              <button type="button" aria-label="Close" onClick={() => setDownloadGateOpen(false)} className="-mr-1 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#0B1C30]">
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
             </div>
             {subscriptionGateOnly ? (
               <div className="space-y-4 text-sm leading-6 text-slate-600">
@@ -2522,7 +2536,7 @@ function QRDesignStudioInner() {
                     value={checkoutPhone}
                     onChange={(event) => { setCheckoutPhone(event.target.value); setCheckoutError(''); }}
                     placeholder="10-digit mobile number"
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-blue-500"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20"
                   />
                 </label>
                 <label className="block text-sm font-semibold text-slate-800">Super Admin sandbox test code (optional)
@@ -2532,57 +2546,74 @@ function QRDesignStudioInner() {
                     value={adminTestCouponCode}
                     onChange={(event) => { setAdminTestCouponCode(event.target.value); setCheckoutError(''); setCheckoutStatus(''); }}
                     placeholder="Enter private test code"
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-blue-500"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20"
                   />
                   <span className="mt-1 block text-xs font-normal text-slate-500">Only an MFA-verified Super Admin can use the one-time ₹1 sandbox test price.</span>
                 </label>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('monthly')} className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-left font-semibold text-blue-900 disabled:opacity-60">
+                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('monthly')} className="rounded-xl border border-[#005BBF]/25 bg-[#005BBF]/5 px-4 py-3.5 text-left font-semibold text-[#0B1C30] transition-colors hover:bg-[#005BBF]/10 disabled:opacity-60">
                     <span className="block text-lg">₹99 / month</span>
                     <span className="text-xs font-normal">Up to 2 new QR codes per period</span>
                   </button>
-                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('annual')} className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-left font-semibold text-blue-900 disabled:opacity-60">
+                  <button type="button" disabled={checkoutBusy} onClick={() => void handleStartManualRenewal('annual')} className="rounded-xl border border-[#005BBF]/25 bg-[#005BBF]/5 px-4 py-3.5 text-left font-semibold text-[#0B1C30] transition-colors hover:bg-[#005BBF]/10 disabled:opacity-60">
                     <span className="block text-lg">₹999 / year</span>
                     <span className="text-xs font-normal">Up to 5 new QR codes per period</span>
                   </button>
                 </div>
-                {checkoutBusy && <p role="status" className="text-sm text-blue-700">Preparing sandbox checkout…</p>}
+                {checkoutBusy && <p role="status" className="text-sm text-[#005BBF]">Preparing sandbox checkout…</p>}
                 {checkoutError && <p role="alert" className="text-sm text-red-700">{checkoutError}</p>}
                 {checkoutStatus && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm font-semibold text-green-800">{checkoutStatus}</p>}
                 <p className="text-xs text-slate-500">Cashfree sandbox only. A successful browser redirect does not activate access; the payment must be verified by the server.</p>
                 <button type="button" onClick={() => setDownloadGateOpen(false)} className="w-full rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-800">Close</button>
               </div>
             ) : verificationSent ? (
-              <div className="rounded-xl bg-blue-50 p-4 text-sm leading-6 text-blue-900">
+              <div className="rounded-2xl bg-[#005BBF]/5 p-4 text-sm leading-6 text-[#0B1C30] ring-1 ring-[#005BBF]/10">
                 Check your inbox and spam folder for a verification link. After verifying, return here and sign in. This editor will remain open. If no message arrives, your Supabase project may need working SMTP settings and this site URL added to its Auth redirect allowlist.
-                <button type="button" disabled={resendBusy} className="mt-3 block font-semibold text-blue-700 disabled:opacity-60" onClick={() => void handleResendSignupEmail()}>
+                <button type="button" disabled={resendBusy} className="mt-3 block font-semibold text-[#005BBF] disabled:opacity-60" onClick={() => void handleResendSignupEmail()}>
                   {resendBusy ? 'Sending…' : 'Resend verification email'}
                 </button>
                 {resendMessage && <p role="status" className="mt-2 text-sm">{resendMessage}</p>}
-                <button type="button" className="mt-3 block font-semibold text-blue-700" onClick={() => { setVerificationSent(false); setAuthMode('login'); }}>
+                <button type="button" className="mt-3 block font-semibold text-[#005BBF]" onClick={() => { setVerificationSent(false); setAuthMode('login'); }}>
                   Return to sign in
                 </button>
               </div>
             ) : (
               <>
-                <div className="mb-4 flex rounded-xl bg-slate-100 p-1 text-sm font-semibold">
-                  <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setResendMessage(''); setShowAuthPassword(false); }} className={`flex-1 rounded-lg px-3 py-2 ${authMode === 'login' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'}`}>Sign in</button>
-                  <button type="button" onClick={() => { setAuthMode('signup'); setAuthError(''); setResendMessage(''); setShowAuthPassword(false); }} className={`flex-1 rounded-lg px-3 py-2 ${authMode === 'signup' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'}`}>Create account</button>
+                <div className="mb-5 flex rounded-2xl bg-slate-100 p-1 text-sm font-semibold">
+                  <button type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setGoogleSignInNote(false); setResendMessage(''); setShowAuthPassword(false); }} className={`flex-1 rounded-xl px-3 py-2.5 transition-all ${authMode === 'login' ? 'bg-white text-[#005BBF] shadow-sm' : 'text-slate-600 hover:text-[#0B1C30]'}`}>Sign in</button>
+                  <button type="button" onClick={() => { setAuthMode('signup'); setAuthError(''); setGoogleSignInNote(false); setResendMessage(''); setShowAuthPassword(false); }} className={`flex-1 rounded-xl px-3 py-2.5 transition-all ${authMode === 'signup' ? 'bg-white text-[#005BBF] shadow-sm' : 'text-slate-600 hover:text-[#0B1C30]'}`}>Create account</button>
+                </div>
+                <button type="button" onClick={() => setGoogleSignInNote(true)} className="flex w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-[#0B1C30] shadow-sm transition-colors hover:bg-slate-50">
+                  <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 48 48">
+                    <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z" />
+                    <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+                    <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+                    <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z" />
+                  </svg>
+                  Sign in with Google
+                </button>
+                {googleSignInNote && (
+                  <p role="status" className="mt-2.5 text-center text-xs leading-5 text-slate-500">Google sign-in is coming soon. Please use email for now.</p>
+                )}
+                <div className="my-5 flex items-center gap-3" aria-hidden="true">
+                  <span className="h-px flex-1 bg-slate-200" />
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">or</span>
+                  <span className="h-px flex-1 bg-slate-200" />
                 </div>
                 <form onSubmit={handleAccountAuth} className="space-y-4">
                   <label className="block text-sm font-semibold text-slate-800">Email
-                    <input required type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} onBlur={() => setAuthEmail((value) => value.trim().toLowerCase())} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-blue-500" />
+                    <input required type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} onBlur={() => setAuthEmail((value) => value.trim().toLowerCase())} className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-3 font-normal outline-none transition-shadow focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20" />
                   </label>
                   <div>
                     <label htmlFor={`download-auth-password-${authMode}`} className="block text-sm font-semibold text-slate-800">Password</label>
-                    <div className="relative mt-1">
-                      <input id={`download-auth-password-${authMode}`} required type={showAuthPassword ? 'text' : 'password'} minLength={8} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 pr-20 font-normal outline-none focus:border-blue-500" />
-                      <button type="button" aria-label={showAuthPassword ? 'Hide password' : 'Show password'} aria-pressed={showAuthPassword} onClick={() => setShowAuthPassword((shown) => !shown)} className="absolute inset-y-0 right-3 my-auto h-fit text-xs font-semibold text-blue-700">
+                    <div className="relative mt-1.5">
+                      <input id={`download-auth-password-${authMode}`} required type={showAuthPassword ? 'text' : 'password'} minLength={8} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} className="w-full rounded-xl border border-slate-300 px-3.5 py-3 pr-20 font-normal outline-none transition-shadow focus:border-[#005BBF] focus:ring-2 focus:ring-[#005BBF]/20" />
+                      <button type="button" aria-label={showAuthPassword ? 'Hide password' : 'Show password'} aria-pressed={showAuthPassword} onClick={() => setShowAuthPassword((shown) => !shown)} className="absolute inset-y-0 right-3 my-auto h-fit text-xs font-semibold text-[#005BBF]">
                         {showAuthPassword ? 'Hide' : 'Show'}
                       </button>
                     </div>
                   </div>
-                  {authError && <p role="alert" className="text-sm text-red-700">{authError}</p>}
+                  {authError && <p role="alert" className="rounded-xl bg-red-50 px-3.5 py-2.5 text-sm leading-6 text-red-700">{authError}</p>}
                   {authError.startsWith('Sign-in succeeded, but') && (
                     <button
                       type="button"
@@ -2595,12 +2626,12 @@ function QRDesignStudioInner() {
                           setAuthBusy(false);
                         }
                       }}
-                      className="w-full rounded-xl border border-blue-200 px-4 py-2.5 font-semibold text-blue-700 disabled:opacity-60"
+                      className="w-full rounded-xl border border-[#005BBF]/30 px-4 py-2.5 font-semibold text-[#005BBF] transition-colors hover:bg-[#005BBF]/5 disabled:opacity-60"
                     >
                       {authBusy ? 'Checking account…' : 'Retry account check'}
                     </button>
                   )}
-                  <button disabled={authBusy || !isSupabaseConfigured} type="submit" className="w-full rounded-xl bg-blue-700 px-4 py-3 font-bold text-white shadow-sm disabled:opacity-60">
+                  <button disabled={authBusy || !isSupabaseConfigured} type="submit" className="w-full rounded-xl bg-[#005BBF] px-4 py-3 font-bold text-white shadow-sm transition-colors hover:bg-[#1A73E8] disabled:opacity-60">
                     {authBusy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create account'}
                   </button>
                   {!isSupabaseConfigured && <p className="text-xs text-red-700">Account access is not configured on this deployment.</p>}
