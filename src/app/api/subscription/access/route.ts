@@ -12,5 +12,12 @@ export async function GET(request: Request): Promise<NextResponse> {
   if (entitlement.status !== 'active') {
     return NextResponse.json({ code: 'SUBSCRIPTION_REQUIRED' }, { status: 403 });
   }
-  return NextResponse.json({ ok: true, plan: entitlement.plan, periodEnd: entitlement.periodEnd });
+  return NextResponse.json({
+    ok: true,
+    plan: entitlement.plan,
+    periodEnd: entitlement.periodEnd,
+    qrCreationLimit: entitlement.qrCreationLimit,
+    qrCreationsUsed: entitlement.qrCreationsUsed,
+    qrCreationsRemaining: entitlement.qrCreationsRemaining,
+  });
 }

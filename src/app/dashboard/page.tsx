@@ -6,6 +6,7 @@ import { DashboardShell } from '@/components/layout/DashboardShell';
 import { getStoredQRCodes, getStoredUser } from '@/lib/data-store';
 import { QRCode, SessionUser } from '@/lib/types';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
+import { SUBSCRIPTION_PLANS } from '@/lib/subscriptions/plans';
 
 interface BusinessDestination {
   id: string;
@@ -19,11 +20,22 @@ interface AnalyticsSummary {
   destinationClicks: number;
 }
 
+interface SubscriptionSummary {
+  status: 'active' | 'inactive' | 'unavailable';
+  plan: 'monthly' | 'annual' | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+  qrCreationLimit: number;
+  qrCreationsUsed: number;
+  qrCreationsRemaining: number;
+}
+
 export default function DashboardPage() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [qrCodes, setQrCodes] = useState<QRCode[]>([]);
   const [business, setBusiness] = useState<BusinessDestination | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionSummary | null>(null);
   const [qrLoadMessage, setQrLoadMessage] = useState(
     isSupabaseConfigured ? 'Loading owner-scoped QR designs…' : 'QR designs are stored in this browser.'
   );
@@ -61,6 +73,21 @@ export default function DashboardPage() {
           setQrLoadMessage(error instanceof Error ? error.message : 'Owner-scoped QR designs are unavailable.');
         }
       })
+    void fetch('/api/subscription/billing')
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok || !result.ok || !result.entitlement) {
+          throw new Error(result.code || 'Subscription details are unavailable.');
+        }
+        return result.entitlement as SubscriptionSummary;
+      })
+      .then((result) => {
+        if (!cancelled) setSubscription(result);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) console.error('Could not load dashboard subscription:', error);
+      });
+
     void fetch('/api/analytics')
       .then(async (response) => {
         const result = await response.json();
@@ -171,6 +198,68 @@ export default function DashboardPage() {
             value={hasLoadedQrs && isSupabaseConfigured ? 'Loaded' : 'Unavailable'}
             detail={isSupabaseConfigured ? qrLoadMessage : 'Configure Supabase to persist QR designs'}
           />
+        </section>
+
+        <section className="flex flex-col gap-4 rounded-xl border border-slate-100 bg-white p-6 shadow-[0_1px_8px_rgba(0,0,0,0.04)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#0B1C30]">Subscription</h2>
+              <p className="mt-1 text-xs text-[#565E74]">Your plan, validity, and QR creation allowance for this period.</p>
+            </div>
+            <Link
+              href="/subscription"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#EFF4FF] px-3 text-xs font-semibold text-[#005BBF] hover:bg-[#DCE9FF]"
+            >
+              Subscription &amp; billing
+              <span className="material-symbols-outlined text-base">arrow_forward</span>
+            </Link>
+          </div>
+          {subscription?.status === 'active' && subscription.plan ? (
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div className="rounded-xl bg-[#EFF4FF] p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#565E74]">Plan</div>
+                <div className="mt-1 text-sm font-bold text-[#0B1C30]">
+                  {subscription.plan === 'annual' ? 'Yearly' : 'Monthly'} · ₹{(SUBSCRIPTION_PLANS[subscription.plan].pricePaise / 100).toLocaleString()}
+                </div>
+                <div className="mt-0.5 text-xs text-[#565E74]">
+                  {subscription.periodStart ? new Date(subscription.periodStart).toLocaleDateString() : '—'}
+                  {' – '}
+                  {subscription.periodEnd ? new Date(subscription.periodEnd).toLocaleDateString() : '—'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#EFF4FF] p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#565E74]">Days remaining</div>
+                <div className="mt-1 text-sm font-bold text-[#0B1C30]">
+                  {subscription.periodEnd
+                    ? Math.max(0, Math.ceil((new Date(subscription.periodEnd).getTime() - Date.now()) / 86_400_000))
+                    : '—'}
+                </div>
+                <div className="mt-0.5 text-xs text-[#565E74]">Until the current period ends</div>
+              </div>
+              <div className="rounded-xl bg-[#EFF4FF] p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#565E74]">QR codes created</div>
+                <div className="mt-1 text-sm font-bold text-[#0B1C30]">
+                  {subscription.qrCreationsUsed} of {subscription.qrCreationLimit}
+                </div>
+                <div className="mt-0.5 text-xs text-[#565E74]">{subscription.qrCreationsRemaining} remaining in this period</div>
+              </div>
+              <div className="rounded-xl bg-[#EFF4FF] p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#565E74]">Engagement</div>
+                <div className="mt-1 text-sm font-bold text-[#0B1C30]">
+                  {analytics ? `${analytics.scans.toLocaleString()} scans` : '—'}
+                </div>
+                <div className="mt-0.5 text-xs text-[#565E74]">
+                  {analytics ? `${analytics.destinationClicks.toLocaleString()} review clicks` : 'Analytics are unavailable'}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="rounded-xl bg-[#EFF4FF] p-4 text-sm text-[#414754]" role="status">
+              {subscription
+                ? 'No active subscription. Choose a plan from QR Studio when you download a poster, or open Subscription & billing.'
+                : 'Subscription details are loading or unavailable right now.'}
+            </p>
+          )}
         </section>
 
         <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">

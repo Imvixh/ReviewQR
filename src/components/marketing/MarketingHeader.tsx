@@ -1,5 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
+import { AccountMenu } from '@/components/layout/AccountMenu';
 
 type MarketingHeaderProps = {
   activePage?: 'home' | 'about' | 'contact' | 'privacy';
@@ -63,13 +64,16 @@ export default function MarketingHeader({ activePage }: MarketingHeaderProps) {
           </Link>
         </nav>
 
-        <Link
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white shadow-md shadow-primary/20 transition hover:bg-primary-hover sm:px-5 sm:py-2.5 sm:text-sm"
-          href="/create-qr"
-        >
-          <span>Create Your QR</span>
-          <span aria-hidden="true" className="material-symbols-outlined text-base">arrow_forward</span>
-        </Link>
+        <div className="flex shrink-0 items-center gap-2">
+          <AccountMenu />
+          <Link
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white shadow-md shadow-primary/20 transition hover:bg-primary-hover sm:px-5 sm:py-2.5 sm:text-sm"
+            href="/create-qr"
+          >
+            <span>Create Your QR</span>
+            <span aria-hidden="true" className="material-symbols-outlined text-base">arrow_forward</span>
+          </Link>
+        </div>
       </div>
     </header>
   );

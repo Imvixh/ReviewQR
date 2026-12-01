@@ -137,6 +137,26 @@ export async function POST(request: Request): Promise<NextResponse> {
     linkedQrId = linkedQr.id;
   }
 
+  if (!linkedQrId) {
+    // A paid PNG download must belong to an already-created QR record.
+    // New designs consume their one creation in POST /api/subscription/export
+    // (which creates the QR through the quota RPC) before reaching this
+    // route; an unlinked download here would bypass the plan quota, so it
+    // fails closed instead of silently exporting a new poster for free.
+    if (entitlement.qrCreationsRemaining <= 0) {
+      return NextResponse.json(
+        {
+          code: 'QR_QUOTA_EXCEEDED',
+          qrCreationLimit: entitlement.qrCreationLimit,
+          qrCreationsUsed: entitlement.qrCreationsUsed,
+          qrCreationsRemaining: entitlement.qrCreationsRemaining,
+        },
+        { status: 403 }
+      );
+    }
+    return NextResponse.json({ code: 'QR_CREATION_REQUIRED' }, { status: 409 });
+  }
+
   const { error: uploadError } = await admin.storage
     .from('qr-downloads')
     .upload(storagePath, bytes, { contentType: 'image/png', upsert: false });

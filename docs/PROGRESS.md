@@ -476,3 +476,9 @@ Earlier live integration used only two disposable synthetic `example.com` test u
 - Only disposable test users/businesses/QRs/events were created and removed; counts returned to baseline.
 - No commit, push, or deployment was performed.
 - `.env.local` remains ignored and unchanged; credential values were not printed.
+
+## 2026-12-01 — Export quota enforcement + account menu (local, NOT pushed, live flow NOT VERIFIED)
+
+- First export (PNG or Print/PDF) of a new QR design now consumes exactly one creation server-side via POST /api/subscription/export, which creates the QR through the same atomic quota RPC as POST /api/qr; quota exhausted returns QR_QUOTA_EXCEEDED (monthly 1 / annual 3) in the QR Studio modal. Re-export of the same linked QR is free. POST /api/qr-downloads fails closed for unlinked downloads. No new migration (relies on 20261201000001, which the user still must run hosted-side for DB limits 1/3).
+- Account menu (avatar initials, Dashboard / My QR Codes / Subscription & billing / Log out) appears only with a Supabase session, in QR Studio and the homepage header; dashboard gained a Subscription card (plan, validity, days remaining, QR used/limit/remaining, scans + review clicks).
+- Local verification: typecheck PASS, lint PASS, 148/148 tests PASS (24 files, +9 new quota tests), build PASS. Hosted/live sandbox re-test still pending user push approval + migration + redeploy.

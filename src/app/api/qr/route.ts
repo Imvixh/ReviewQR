@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getAuthenticatedClient } from '@/lib/supabase/authenticated-client';
-import { qrDesignSchema, safeHttpsUrlSchema } from '@/lib/validation';
+import { qrDesignSchema } from '@/lib/validation';
+import { createQrCodeWithQuota } from '@/lib/qr-create-server';
 import {
   BusinessRecord,
   isDestinationModeColumnMissing,
@@ -81,89 +82,25 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  let business: BusinessRecord | null = null;
-  if (parsed.data.businessId) {
-    const { data: specificBusiness } = await auth.supabase
-      .from('businesses')
-      .select(businessFields)
-      .eq('id', parsed.data.businessId)
-      .eq('owner_id', auth.user.id)
-      .maybeSingle();
-    if (specificBusiness) {
-      business = specificBusiness as BusinessRecord;
+  const created = await createQrCodeWithQuota(auth.supabase, auth.user.id, parsed.data);
+  if (!created.ok) {
+    if (created.code === 'QR_QUOTA_EXCEEDED') {
+      return NextResponse.json(
+        { code: created.code, message: created.message },
+        { status: created.status }
+      );
     }
-  }
-
-  if (!business) {
-    const { data: latestBusiness, error: businessError } = await auth.supabase
-      .from('businesses')
-      .select(businessFields)
-      .eq('owner_id', auth.user.id)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (businessError) {
-      console.error('Failed to resolve the QR owner business:', businessError);
-      return NextResponse.json({ code: 'QR_CREATE_FAILED' }, { status: 500 });
+    if (created.code === 'QR_DESTINATION_MODE_MIGRATION_REQUIRED') {
+      return NextResponse.json(
+        { code: created.code, message: created.message },
+        { status: created.status }
+      );
     }
-    business = latestBusiness as BusinessRecord | null;
-  }
-
-  if (!business) {
-    return NextResponse.json({ code: 'BUSINESS_NOT_FOUND' }, { status: 404 });
-  }
-  if (!safeHttpsUrlSchema.safeParse(business.google_review_url).success) {
-    return NextResponse.json({ code: 'INVALID_STORED_DESTINATION' }, { status: 409 });
-  }
-
-  const token = crypto.randomUUID();
-  const insertPayload = {
-    p_business_id: business.id,
-    p_token: token,
-    p_placement_name: parsed.data.placementName,
-    p_headline: parsed.data.headline,
-    p_tagline: parsed.data.tagline,
-    p_supporting_text: parsed.data.supportingText,
-    p_accent_color: parsed.data.accentColor,
-    p_template: parsed.data.preset,
-    p_preset: parsed.data.preset,
-    p_geometry: parsed.data.geometry,
-    p_center_emblem: parsed.data.centerEmblem,
-    p_destination_mode: parsed.data.destinationMode,
-  };
-  const insertResult = await auth.supabase.rpc(
-    'create_qr_code_with_subscription_quota',
-    insertPayload
-  );
-
-  const savedRow = insertResult.data as QrRecord | null;
-  const insertError = insertResult.error;
-  if (insertError?.message?.includes('QR_QUOTA_EXCEEDED')) {
-    return NextResponse.json(
-      { code: 'QR_QUOTA_EXCEEDED', message: 'Your QR creation allowance for this subscription period has been used.' },
-      { status: 409 }
-    );
-  }
-  if (insertError?.message?.includes('BUSINESS_NOT_OWNED')) {
-    return NextResponse.json({ code: 'BUSINESS_NOT_FOUND' }, { status: 404 });
-  }
-  if (insertError?.message?.includes('QR_DESTINATION_MODE_MIGRATION_REQUIRED')) {
-    return NextResponse.json(
-      {
-        code: 'QR_DESTINATION_MODE_MIGRATION_REQUIRED',
-        message: 'Apply the QR destination-mode migration before saving direct QR designs to your account.',
-      },
-      { status: 503 }
-    );
-  }
-  if (insertError || !savedRow) {
-    console.error('Failed to create a QR design for the authenticated business:', insertError);
+    if (created.code === 'BUSINESS_NOT_FOUND' || created.code === 'INVALID_STORED_DESTINATION') {
+      return NextResponse.json({ code: created.code }, { status: created.status });
+    }
     return NextResponse.json({ code: 'QR_CREATE_FAILED' }, { status: 500 });
   }
 
-  return NextResponse.json(
-    { qr: mapQrRecord(savedRow, business as BusinessRecord) },
-    { status: 201 }
-  );
+  return NextResponse.json({ qr: created.qr }, { status: 201 });
 }

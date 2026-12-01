@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } fr
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { DashboardShell } from '@/components/layout/DashboardShell';
+import { AccountMenu } from '@/components/layout/AccountMenu';
 import { getStoredOrg, getStoredQRCodes, saveQRCode, setStoredOrg } from '@/lib/data-store';
 import { Organization, QRCode } from '@/lib/types';
 import { generateQrSvg } from '@/lib/qr-geometry';
@@ -267,6 +268,8 @@ function QRDesignStudioInner() {
   const [qrGenerationMessage, setQrGenerationMessage] = useState<string | null>(null);
 
   const posterRef = useRef<HTMLDivElement>(null);
+  const exportLinkedQrRef = useRef<{ id: string; token: string } | null>(null);
+  const exportJustCreatedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const destinationValidation = useMemo(
     () => validateReviewDestination(googleReviewUrl),
@@ -2025,7 +2028,100 @@ function QRDesignStudioInner() {
       // The gate still opens; checkout start persists the design again.
     }
     const result = await refreshSubscriptionAccess();
-    if (result.active) return true;
+    if (result.active) {
+      // Quota enforcement: the first export of a NEW design consumes one
+      // creation (server-side, via POST /api/subscription/export, which
+      // creates the QR record through the quota RPC). Re-exporting the
+      // SAME already-created QR stays free and unlimited.
+      const linkedToken = selectedQr?.publicToken || '';
+      const alreadyLinked = Boolean(
+        qrListFromServer && selectedQr && linkedToken && !linkedToken.startsWith('guest_')
+      );
+      if (alreadyLinked && selectedQr) {
+        exportLinkedQrRef.current = { id: selectedQr.id, token: linkedToken };
+        return true;
+      }
+      try {
+        const exportResponse = await fetch('/api/subscription/export', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...await getSupabaseAuthorizationHeaders(),
+          },
+          body: JSON.stringify({
+            placementName: placementTag.trim() || businessName.trim() || 'Tabletop Standee',
+            headline,
+            tagline: ctaText,
+            supportingText,
+            accentColor,
+            preset: selectedPreset,
+            geometry,
+            centerEmblem: centerEmblem === 'none' ? 'google-g' : centerEmblem,
+            destinationMode: qrMode,
+            businessId: org?.id,
+          }),
+        });
+        const exportResult = await exportResponse.json();
+        if (exportResponse.ok && exportResult.ok && exportResult.qr) {
+          const createdQr = exportResult.qr as QRCode;
+          setQrListFromServer(true);
+          setQrList((current) => [
+            createdQr,
+            ...current.filter((qr) => qr.id !== createdQr.id),
+          ]);
+          setSelectedQrId(createdQr.id);
+          saveQRCode(createdQr);
+          exportLinkedQrRef.current = { id: createdQr.id, token: createdQr.publicToken || createdQr.slug || '' };
+          exportJustCreatedRef.current = true;
+          try {
+            persistPendingDownloadDesign({
+              selectedQrId: createdQr.id,
+              selectedQr: { id: createdQr.id, publicToken: createdQr.publicToken },
+              qrListFromServer: true,
+            });
+          } catch {
+            // The export itself can continue; persistence is best-effort here.
+          }
+          return true;
+        }
+        if (exportResult.code === 'QR_QUOTA_EXCEEDED') {
+          const used = typeof exportResult.qrCreationsUsed === 'number' ? exportResult.qrCreationsUsed : null;
+          const limit = typeof exportResult.qrCreationLimit === 'number' ? exportResult.qrCreationLimit : null;
+          setSubscriptionGateOnly(true);
+          setAuthMode('login');
+          setDownloadGateMessage(
+            used !== null && limit !== null
+              ? `You have used all ${limit} QR code${limit === 1 ? '' : 's'} in your current plan (${used}/${limit} used). Renew or upgrade your plan to create a new QR — re-downloading a QR you already created stays free.`
+              : 'You have used all the QR codes in your current plan. Renew or upgrade your plan to create a new QR — re-downloading a QR you already created stays free.'
+          );
+          setDownloadGateOpen(true);
+          return false;
+        }
+        if (exportResult.code === 'UNAUTHENTICATED') {
+          setSubscriptionGateOnly(false);
+          setAuthMode('login');
+          setDownloadGateMessage(`Sign in or create an account to ${action} this QR poster. Your design will stay here.`);
+          setDownloadGateOpen(true);
+          return false;
+        }
+        if (exportResult.code === 'SUBSCRIPTION_REQUIRED') {
+          setSubscriptionGateOnly(true);
+          setAuthMode('login');
+          setDownloadGateMessage('An active subscription is required to reveal and download the scannable QR.');
+          setDownloadGateOpen(true);
+          return false;
+        }
+        showToast(
+          exportResult.code === 'QR_CREATION_BUSINESS_REQUIRED'
+            ? 'Save your business and review destination in Step 1 before exporting this QR poster.'
+            : 'Your QR creation could not be verified. Please try again shortly.'
+        );
+        return false;
+      } catch {
+        showToast('Your QR creation could not be verified. Please try again shortly.');
+        return false;
+      }
+    }
     if (result.code === 'UNAUTHENTICATED' || result.code === 'SUBSCRIPTION_REQUIRED') {
       setSubscriptionGateOnly(result.code === 'SUBSCRIPTION_REQUIRED');
       setAuthMode('login');
@@ -2045,6 +2141,17 @@ function QRDesignStudioInner() {
       return;
     }
     if (!await ensureSubscriptionAccessForExport('download')) return;
+    if (exportJustCreatedRef.current) {
+      exportJustCreatedRef.current = false;
+      if (qrMode === 'guided') {
+        // The first export just created the server QR; the preview is
+        // regenerating with that QR's tracking link, so this click must
+        // not export the stale guest-token QR. The next click is a free
+        // re-export of the now-linked QR.
+        showToast('Your QR code is created and linked to your plan. Press Download again to export the final poster.');
+        return;
+      }
+    }
     if (!realQrDataUrl || !generatedQrTarget) {
       showToast('The verified QR preview is loading. Try again in a moment.');
       return;
@@ -2269,9 +2376,13 @@ function QRDesignStudioInner() {
               form.set('qrType', qrMode);
               form.set('template', selectedPreset);
               form.set('destinationUrl', qrTarget);
-              if (qrListFromServer && selectedQr && selectedQrToken && !selectedQrToken.startsWith('guest_')) {
-                form.set('qrCodeId', selectedQr.id);
-                form.set('qrToken', selectedQrToken);
+              const linkedForExport = exportLinkedQrRef.current
+                ?? (qrListFromServer && selectedQr && selectedQrToken && !selectedQrToken.startsWith('guest_')
+                  ? { id: selectedQr.id, token: selectedQrToken }
+                  : null);
+              if (linkedForExport && linkedForExport.token) {
+                form.set('qrCodeId', linkedForExport.id);
+                form.set('qrToken', linkedForExport.token);
               }
 
               const accessHeaders = await getSupabaseAuthorizationHeaders();
@@ -2293,6 +2404,15 @@ function QRDesignStudioInner() {
                   setDownloadGateMessage('An active subscription is required to download QR posters.');
                   setDownloadGateOpen(true);
                   return;
+                }
+                if (prepared.code === 'QR_QUOTA_EXCEEDED') {
+                  setSubscriptionGateOnly(true);
+                  setDownloadGateMessage('You have used all the QR codes in your current plan. Renew or upgrade your plan to create a new QR — re-downloading a QR you already created stays free.');
+                  setDownloadGateOpen(true);
+                  return;
+                }
+                if (prepared.code === 'QR_CREATION_REQUIRED') {
+                  throw new Error('This design has not been created yet. Please try the download again.');
                 }
                 throw new Error(prepared.code === 'ENTITLEMENT_UNAVAILABLE'
                   ? 'Subscription access could not be verified. Please try again shortly.'
@@ -2343,6 +2463,13 @@ function QRDesignStudioInner() {
           return;
         }
         if (!await ensureSubscriptionAccessForExport('print')) return;
+        if (exportJustCreatedRef.current) {
+          exportJustCreatedRef.current = false;
+          if (qrMode === 'guided') {
+            showToast('Your QR code is created and linked to your plan. Press Print / PDF again to export the final poster.');
+            return;
+          }
+        }
         if (!realQrDataUrl || !generatedQrTarget) {
           showToast('The verified QR preview is loading. Try again in a moment.');
           return;
@@ -2764,6 +2891,7 @@ function QRDesignStudioInner() {
           {/* Right Action Suite */}
           <div className="flex items-center gap-2.5 flex-wrap">
           <Link href="/subscription" className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1C30] hover:bg-slate-50">Plan &amp; billing</Link>
+          <AccountMenu onSignedOut={() => { setHasActiveSubscription(false); exportLinkedQrRef.current = null; showToast('Signed out. Sign in again from the download step to export posters.'); }} />
           {activeTab === 'copy' && <>
             <button
               className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-[#0B1C30] transition-colors flex items-center gap-1.5 shadow-xs active:scale-95"

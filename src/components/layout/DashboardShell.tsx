@@ -27,7 +27,25 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   useEffect(() => {
+    // Prefer the real Supabase session user (email/initials) over the local
+    // data-store fallback, so the header reflects whoever is actually
+    // signed in through the download modal.
     setUser(getStoredUser());
+    if (!isSupabaseConfigured) return;
+    let cancelled = false;
+    void createClient().auth.getSession().then(({ data }) => {
+      const sessionUser = data.session?.user;
+      if (cancelled || !sessionUser?.email) return;
+      setUser({
+        id: sessionUser.id,
+        email: sessionUser.email,
+        displayName: sessionUser.email,
+        role: 'Account owner',
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
 
   const navItems = [
@@ -203,7 +221,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
                   </div>
                   <div className="hidden md:flex flex-col text-left">
                     <span className="text-xs font-bold text-[#0B1C30] leading-tight truncate max-w-[130px]">
-                      {user.displayName || 'Vishal kumar'}
+                      {user.displayName || user.email || 'Account'}
                     </span>
                     <span className="text-[11px] text-[#565E74] leading-tight">
                       {user.role || 'admin'}
@@ -222,7 +240,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
                       </p>
                     )}
                     <div className="px-4 py-2 border-b border-slate-100">
-                      <p className="text-xs font-bold text-[#0B1C30]">{user.displayName || 'Vishal kumar'}</p>
+                      <p className="text-xs font-bold text-[#0B1C30]">{user.displayName || user.email || 'Account'}</p>
                       <p className="text-[11px] text-slate-500 truncate">{user.email || ''}</p>
                     </div>
                     <Link
